@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>false</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>CS0649;CS0169;CS0414;CS0067;CS0108;CS0618</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\OrderFlowContextBrain.cs" Link="Original\OrderFlowContextBrain.cs" />
+    <Compile Include="..\smartDeepEffortsNQ.cs" Link="Original\smartDeepEffortsNQ.cs" />
+    <Compile Include="..\AtasHeavyAbsorptionNT8.cs" Link="Original\AtasHeavyAbsorptionNT8.cs" />
+    <Compile Include="..\AtasHvnProfileNT8.cs" Link="Original\AtasHvnProfileNT8.cs" />
+    <Compile Include="..\CVDDivergencePro.cs" Link="Original\CVDDivergencePro.cs" />
+  </ItemGroup>
+</Project>

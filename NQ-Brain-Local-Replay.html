@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ريبلاي NQ Brain المحلي</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1320;color:#e2ecf7;font:16px system-ui}main{max-width:1440px;margin:auto;padding:24px}h1{margin:0 0 12px}p{margin:10px 0;color:#a8bad0}.toolbar,.details{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:14px;background:#132133;border:1px solid #2a4057;border-radius:10px}button,select{background:#1a3046;color:inherit;border:1px solid #43607a;border-radius:6px;padding:7px 10px;font:inherit}button{cursor:pointer}input{flex:1;min-width:140px;accent-color:#40ceb0}canvas{display:block;width:100%;height:clamp(330px,60vh,650px);background:#0e1a29;margin:12px 0;border:1px solid #2a4057;border-radius:10px}.details{display:block;min-height:90px}a{color:#7ce3cb}label{display:flex;gap:8px;align-items:center}.legend{font-size:13px;color:#93a8bf}
+</style>
+<main>
+<h1>ريبلاي NQ Brain المحلي</h1>
+<p>40 Range · توقيت القاهرة · Stack وTape وVolume Profile من كود المؤشر · بيانات Level 2 غير متاحة</p>
+<div class="toolbar">
+ <label>الجلسة <select id="day"></select></label>
+ <button id="play" type="button">تشغيل</button>
+ <button id="back" type="button" aria-label="الشمعة السابقة">−1</button>
+ <button id="next" type="button" aria-label="الشمعة التالية">+1</button>
+ <button id="signal" type="button">الاتفاق التالي</button>
+ <button id="exit" type="button" disabled>انتقل لخروج الصفقة</button>
+ <button id="export" type="button">تصدير صفقات الجلسة</button>
+ <label>شموع/ثانية <select id="speed"><option>4</option><option>12</option><option>40</option></select></label>
+ <input id="cursor" type="range" min="0" value="0" aria-label="الشمعة الحالية">
+</div>
+<canvas id="chart" aria-label="شموع NQ وزونات وإشارات Brain"></canvas>
+<p class="legend">Stack شراء سماوي وبيع برتقالي · Effort بنفسجي · Absorption برتقالي · Retest أزرق · HVN أزرق شفاف · Stop Profile أصفر/برتقالي · شريط الاتجاه أسفل الشارت</p>
+<section class="details" id="detail"></section>
+<details><summary>Footprint للشمعة الحالية</summary><table><thead><tr><th>السعر</th><th>Bid</th><th>Ask</th><th>غير مصنّف</th></tr></thead><tbody id="footprint"></tbody></table></details>
+<p id="coverage"></p>
+<details><summary>صفقات الاتفاق المحاكاة في الجلسة</summary><ol id="trades"></ol></details>
+</main>
+<script src="nq-local-replay-view-data.js"></script>
+<script>
+const el = id => document.getElementById(id);
+const days = window.brainReplayDays ?? {};
+const canvas = el('chart'), ctx = canvas.getContext('2d');
+let session, index = 0, timer, chosenFill, hoverIndex = null, hoverStrip = null, view = null;
+let barToLocal = null, eventsByLocal = new Map();
+let stopCache = { index: -1, ptr: 0, map: new Map() };
+const price = n => Number(n).toFixed(2);
+const volText = n => n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(n);
+const colors = { Stack: '#18bcbb', effort: '#b088f3', absorption: '#f3a762', retest: '#6c9fff' };
+const markerShapes = { Bos:'▲', Choch:'◆', Sweep:'⚡', ZoneReaction:'◇', EarlyAbsorption:'●', Retest50Entry:'▽', StopRun:'✖', AggressiveSweep:'⌃', Iceberg:'❄', HeatmapWallAbsorb:'▣', HeatmapWallPull:'▢' };
+const markerColors = { Bos:'#ffd166', Choch:'#f4a261', Sweep:'#e9c46a', ZoneReaction:'#8ecae6', EarlyAbsorption:'#90be6d', Retest50Entry:'#6c9fff', StopRun:'#ef476f', AggressiveSweep:'#ff9f1c', Iceberg:'#b088f3', HeatmapWallAbsorb:'#b388eb', HeatmapWallPull:'#8093f1' };
+const stripLabels = ['PRICE', 'CVD', 'TAPE', 'DOM', 'LIQ', 'BRAIN', 'NEXT'];
+const format = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const fmtTime = t => format.format(new Date(t));
+
+for (const date of Object.keys(days)) el('day').add(new Option(date, date));
+const requestedDay = new URLSearchParams(location.search).get('date');
+if (days[requestedDay]) el('day').value = requestedDay;
+
+function buildCoverage(c, s) {
+  const parts = ['شموع مغلقة: ' + c.closedBars];
+  if (c.Bid || c.Ask) parts.push('تحديثات Bid: ' + c.Bid + ' · Ask: ' + c.Ask);
+  parts.push('Quote: ' + (c.quoteSource ?? 'unavailable') + ' · ' + (c.quoteEvents ?? c.quoteChanges ?? 0) + ' تغيير');
+  if (c.separateFrom != null) parts.push('منفصل ' + fmtTime(c.separateFrom) + ' → ' + fmtTime(c.separateTo));
+  parts.push('إعدادات جلسة ' + s.settingsFrom);
+  return parts.join(' · ');
+}
+
+function selectDay() {
+  session = days[el('day').value];
+  el('cursor').max = session.frames.length - 1;
+  chosenFill = undefined; hoverIndex = null; hoverStrip = null;
+  barToLocal = new Map(session.frames.map((f, i) => [f.barIndex, i]));
+  eventsByLocal = new Map();
+  for (const ev of session.drawEvents ?? []) {
+    const i = barToLocal.get(ev[0]);
+    if (i == null) continue;
+    if (!eventsByLocal.has(i)) eventsByLocal.set(i, []);
+    eventsByLocal.get(i).push(ev);
+  }
+  stopCache = { index: -1, ptr: 0, map: new Map() };
+  el('coverage').textContent = session.coverage ? buildCoverage(session.coverage, session) : 'بيانات الشموع مجهّزة مسبقًا.';
+  el('trades').replaceChildren(...(session.fills ?? []).map(fill => {
+    const item = document.createElement('li'), button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = fmtTime(fill.signalTime) + ' · ' + fill.outcome + ' · ' + price(fill.net) + ' نقطة';
+    button.onclick = () => { chosenFill = fill; select(barAt(fill.signalTime)); };
+    item.append(button);
+    return item;
+  }));
+  stop(); select(0);
+}
+
+function barAt(time) {
+  const found = session.frames.findIndex(frame => frame.bar[0] >= time);
+  return found < 0 ? session.frames.length - 1 : found;
+}
+const lx = g => { const i = barToLocal?.get(g); return i == null ? -1 : i; };
+
+function stop() { clearInterval(timer); timer = undefined; el('play').textContent = 'تشغيل'; }
+function select(next) {
+  index = Math.max(0, Math.min(session.frames.length - 1, next));
+  el('cursor').value = index;
+  draw();
+}
+
+function stopProfileAt(target) {
+  if (target < stopCache.index) { stopCache = { index: -1, ptr: 0, map: new Map() }; }
+  const changes = session.stopProfile || [];
+  while (stopCache.ptr < changes.length && changes[stopCache.ptr][0] <= target) {
+    const [, tick, buy, sell] = changes[stopCache.ptr++];
+    if (buy || sell) stopCache.map.set(tick, [buy, sell]);
+    else stopCache.map.delete(tick);
+  }
+  stopCache.index = target;
+  return stopCache.map;
+}
+
+function pill(x, y, text, fg, bg) {
+  ctx.font = '10px system-ui';
+  const w = Math.max(34, text.length * 6 + 10), h = 15;
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x - w / 2, y - h / 2, w, h, 4); else ctx.rect(x - w / 2, y - h / 2, w, h);
+  ctx.fill();
+  ctx.strokeStyle = fg; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y + 0.5);
+  ctx.textAlign = 'left';
+}
+
+function draw() {
+  if (!session) return;
+  const rect = canvas.getBoundingClientRect();
+  const width = rect.width, height = rect.height;
+  if (!width || !height) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const frame = session.frames[index];
+  const first = Math.max(0, index - 83);
+  const frames = session.frames.slice(first, index + 1);
+  const stripH = 58;
+  const plotBottom = Math.max(60, height - stripH - 20);
+  let low = Math.min(...frames.map(f => f.bar[3]));
+  let high = Math.max(...frames.map(f => f.bar[2]));
+  for (const f of frames) {
+    if (f.heavy?.bid > 0) low = Math.min(low, f.heavy.bidTick - 1);
+    if (f.heavy?.ask > 0) high = Math.max(high, f.heavy.askTick + 1);
+  }
+  const pad = Math.max(1, (high - low) * 0.08), left = 12, right = width - 82;
+  const step = (right - left) / Math.max(25, frames.length);
+  view = { first, left, right, step, low, high, pad, height, width, plotBottom, strip: null };
+  const x = b => left + (b - first + 0.5) * step;
+  const y = p => 16 + (high + pad - p) / (high - low + 2 * pad) * (plotBottom - 16);
+  const inRange = p => p >= low - pad && p <= high + pad;
+
+  ctx.font = '12px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  for (let n = 0; n <= 5; n++) {
+    const p = low + (high - low) * n / 5, yy = y(p);
+    ctx.fillStyle = '#26394d'; ctx.fillRect(left, yy, right - left, 1);
+    ctx.fillStyle = '#b6c8db'; ctx.fillText(p.toFixed(2), right + 7, yy);
+  }
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(left, 0, right - left, plotBottom); ctx.clip();
+
+  // Zone bands captured by the engine on this bar.
+  for (const [kind, side, start, bottom, top] of frame.bands ?? []) {
+    if (!inRange(bottom) && !inRange(top)) continue;
+    let s = lx(start); if (s < 0) s = first;
+    s = Math.max(first, Math.min(index, s));
+    const x0 = Math.max(left, x(s)), x1 = Math.min(right, x(index) + step / 2);
+    if (x1 <= x0) continue;
+    ctx.fillStyle = colors[kind] ?? '#888'; ctx.globalAlpha = 0.18;
+    ctx.fillRect(x0, y(top), x1 - x0, Math.max(2, y(bottom) - y(top)));
+  }
+  ctx.globalAlpha = 1;
+
+  // Historical POC levels.
+  for (const p of session.zones?.pocs ?? []) {
+    const s = lx(p.startBar), e = p.endBar >= 0 ? lx(p.endBar) : -1;
+    if (s < 0 || s > index || (e >= 0 && e < first) || !inRange(p.price)) continue;
+    const x0 = Math.max(left, x(Math.max(first, s)));
+    const x1 = e >= 0 ? Math.min(right, x(Math.min(index, e))) : right;
+    if (x1 <= x0) continue;
+    ctx.setLineDash([3, 3]); ctx.strokeStyle = p.isVirgin ? '#ffd166' : '#8a94a6';
+    ctx.beginPath(); ctx.moveTo(x0, y(p.price)); ctx.lineTo(x1, y(p.price)); ctx.stroke();
+    ctx.setLineDash([]); ctx.fillStyle = '#ffd166'; ctx.font = '10px system-ui';
+    ctx.fillText('POC ' + price(p.price), x0 + 2, y(p.price) - 7);
+  }
+
+  // Developing session levels: per-bar POC, VAH, VAL and VWAP from the engine.
+  const levelStyles = [
+    ['#ffd166', 'POC'], ['#8ecae6', 'VAH'], ['#8ecae6', 'VAL'], ['#4ed273', 'VWAP']
+  ];
+  levelStyles.forEach(([color, label], li) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.globalAlpha = label === 'VWAP' ? 0.9 : 0.55;
+    ctx.beginPath(); let started = false;
+    frames.forEach((f, k) => {
+      const v = f.levels?.[li];
+      if (!(v > 0) || !inRange(v)) { started = false; return; }
+      const xx = x(first + k), yy = y(v);
+      if (!started) { ctx.moveTo(xx, yy); started = true; } else ctx.lineTo(xx, yy);
+    });
+    ctx.stroke(); ctx.globalAlpha = 1;
+    const last = frame.levels?.[li];
+    if (last > 0 && inRange(last)) {
+      ctx.fillStyle = color; ctx.font = '9px system-ui';
+      ctx.fillText(label + ' ' + price(last), right - 70, y(last) + 9);
+    }
+  });
+
+  // HVN histograms.
+  for (const h of session.hvnHistograms ?? []) {
+    const s = lx(h.first), e = lx(h.last);
+    if (s < 0 || s > index || (e >= 0 && e < first)) continue;
+    const origin = Math.max(left, x(Math.max(first, s)));
+    const endX = Math.min(right, x(Math.min(index, e >= 0 ? e : index)));
+    const w = Math.min(72, (endX - origin) * 0.48);
+    if (w < 2) continue;
+    for (const [p, v] of h.volume ?? []) {
+      if (!inRange(p)) continue;
+      const rw = w * v / Math.max(1, h.peak);
+      if (rw <= 0) continue;
+      ctx.fillStyle = Math.abs(p - (h.poc ?? p)) < 0.13 ? 'rgba(255,165,0,.35)' : 'rgba(100,149,237,.14)';
+      ctx.fillRect(origin, y(p + 0.125), rw, Math.max(1, y(p - 0.125) - y(p + 0.125)));
+    }
+  }
+
+  // Session volume profile rows.
+  const prof = session.profile;
+  if (prof && Array.isArray(prof.rows) && prof.rows.length) {
+    const s = lx(prof.startBar);
+    if (s >= 0 && s <= index) {
+      const origin = Math.max(left, x(Math.max(first, s)));
+      const endBar = lx(prof.endBar);
+      const endX = Math.min(right, x(Math.min(index, endBar >= 0 ? endBar : index)));
+      const w = Math.min(55, (endX - origin) * 0.24);
+      if (w >= 12) {
+        const max = Math.max(...prof.rows.map(r => r[1]));
+        for (const [p, v] of prof.rows) {
+          if (!inRange(p)) continue;
+          const inside = p >= prof.val && p <= prof.vah;
+          ctx.fillStyle = Math.abs(p - prof.poc) < 0.13 ? 'rgba(255,207,91,.55)' : inside ? 'rgba(92,155,220,.30)' : 'rgba(108,127,153,.16)';
+          ctx.fillRect(origin, y(p + 0.125), w * v / max, Math.max(1, y(p - 0.125) - y(p + 0.125)));
+        }
+      }
+    }
+  }
+
+  // Stop Profile histogram (trade ticks, session-cumulative).
+  const stop = stopProfileAt(index);
+  let maxStop = 1;
+  for (const [b, s] of stop.values()) maxStop = Math.max(maxStop, b, s);
+  for (const [tick, [b, s]] of stop) {
+    const p = tick * 0.25;
+    if (!inRange(p)) continue;
+    const yy = y(p);
+    if (b > 0) { ctx.fillStyle = 'rgba(255,210,65,.42)'; ctx.fillRect(left + 4, yy - 1.5, 8 + (b / maxStop) * 70, 2.4); }
+    if (s > 0) { ctx.fillStyle = 'rgba(255,120,55,.42)'; ctx.fillRect(left + 4, yy + 1, 8 + (s / maxStop) * 70, 2.4); }
+    if (b >= maxStop * 0.7 || s >= maxStop * 0.7) {
+      ctx.fillStyle = '#ffe18c'; ctx.font = '9px system-ui';
+      ctx.fillText('S' + (b >= s ? '+' : '-') + volText(Math.max(b, s)), left + 12 + Math.max(8 + (b / maxStop) * 70, 8 + (s / maxStop) * 70), yy - 4);
+    }
+  }
+
+  // Candles.
+  frames.forEach((f, k) => {
+    const [, open, h, l, close] = f.bar, xx = x(first + k);
+    ctx.fillStyle = close >= open ? '#56dec3' : '#ef8299';
+    ctx.fillRect(xx, y(h), 1, Math.max(1, y(l) - y(h)));
+    ctx.fillRect(xx - step * 0.25, Math.min(y(open), y(close)), Math.max(1, step * 0.5), Math.max(1, Math.abs(y(open) - y(close))));
+    if (f.event || f.reaction || f.proposed?.votes >= 5 || f.deferred) {
+      const label = [f.event ? (Math.abs(f.event) === 2 ? 'CHoCH' : 'BOS') : '', f.reaction ? 'RXN' : '',
+        f.proposed?.votes >= 5 ? '★' + f.proposed.votes : '', f.deferred ? '↳' : ''].filter(Boolean).join(' ');
+      ctx.fillStyle = '#ffe09a'; ctx.font = '11px system-ui'; ctx.fillText(label, xx, y(h) - 9);
+    }
+  });
+
+  // Deep effort studies: EMA line and CVD dots.
+  ctx.strokeStyle = '#4ed273'; ctx.lineWidth = 1.4; ctx.beginPath();
+  let started = false;
+  frames.forEach((f, k) => {
+    if (!(f.effortEma > 0) || !inRange(f.effortEma)) { started = false; return; }
+    const xx = x(first + k), yy = y(f.effortEma);
+    if (!started) { ctx.moveTo(xx, yy); started = true; } else ctx.lineTo(xx, yy);
+  });
+  ctx.stroke();
+  frames.forEach((f, k) => {
+    if (!f.effortCvd) return;
+    const p = f.effortCvd > 0 ? f.bar[3] - 1.5 : f.bar[2] + 1.5;
+    if (!inRange(p)) return;
+    ctx.fillStyle = f.effortCvd > 0 ? '#ffd700' : '#ee82ee';
+    ctx.beginPath(); ctx.arc(x(first + k), y(p), 2.5, 0, 7); ctx.fill();
+  });
+
+  // Analytical signal arrows.
+  frames.forEach((f, k) => {
+    if (!f.analytical) return;
+    const bull = f.analytical > 0;
+    const p = bull ? f.bar[3] : f.bar[2], yy = y(p) + (bull ? 16 : -16);
+    ctx.fillStyle = bull ? '#61e0bf' : '#ff9188'; ctx.font = '12px system-ui';
+    ctx.fillText(bull ? '▲' : '▼', x(first + k) - 5, yy);
+  });
+
+  // Markers with their original vector intent.
+  frames.forEach((f, k) => {
+    const xx = x(first + k);
+    for (const [kind, dir, p, tag, isStar] of f.markers ?? []) {
+      if (!inRange(p)) continue;
+      const yy = y(p), bull = dir > 0;
+      const fg = markerColors[kind] ?? '#e2ecf7';
+      if (kind === 'Sweep') {
+        ctx.fillStyle = bull ? 'rgba(0,225,255,.22)' : 'rgba(255,165,45,.22)';
+        ctx.beginPath(); ctx.arc(xx, yy + (bull ? 15 : -15), 9, 0, 7); ctx.fill();
+        ctx.fillStyle = fg; ctx.font = '12px system-ui'; ctx.fillText('⚡', xx - 4, yy + (bull ? 19 : -11));
+      } else if (kind === 'AggressiveSweep') {
+        ctx.strokeStyle = fg; ctx.lineWidth = 1.6;
+        const cy = yy + (bull ? 16 : -16), d = bull ? -1 : 1;
+        ctx.beginPath(); ctx.moveTo(xx - 4.5, cy - d * 2); ctx.lineTo(xx, cy + d * 2.5); ctx.lineTo(xx + 4.5, cy - d * 2); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(xx - 4.5, cy - d * 5); ctx.lineTo(xx, cy - d * 1); ctx.lineTo(xx + 4.5, cy - d * 5); ctx.stroke();
+      } else if (kind === 'ZoneReaction') {
+        const text = tag || (bull ? 'RXN ▲' : 'RXN ▼');
+        pill(xx, yy + (bull ? 22 : -22), text, isStar ? '#ffdc4b' : bull ? '#2ae888' : '#ff556c', isStar ? 'rgba(58,44,12,.9)' : bull ? 'rgba(16,52,36,.9)' : 'rgba(58,18,28,.9)');
+      } else if (kind === 'StopRun') {
+        pill(xx, yy + (bull ? -22 : 22), tag || (bull ? 'STOP ▲' : 'STOP ▼'), '#ffdc4b', 'rgba(58,44,12,.9)');
+      } else if (kind === 'Retest50Entry') {
+        pill(xx, yy + (bull ? 20 : -20), tag || (bull ? '50% IN ▲' : '50% IN ▼'), '#ffdc4b', 'rgba(58,44,12,.9)');
+      } else if (kind === 'EarlyAbsorption') {
+        ctx.fillStyle = bull ? 'rgba(42,232,136,.28)' : 'rgba(255,85,108,.28)';
+        ctx.beginPath(); ctx.arc(xx, yy + (bull ? 28 : -28), 10, 0, 7); ctx.fill();
+        ctx.strokeStyle = bull ? '#2ae888' : '#ff556c'; ctx.lineWidth = 1.4;
+        const cy = yy + (bull ? 28 : -28);
+        ctx.beginPath(); ctx.moveTo(xx, cy - 7); ctx.lineTo(xx + 7, cy); ctx.lineTo(xx, cy + 7); ctx.lineTo(xx - 7, cy); ctx.closePath(); ctx.stroke();
+      } else if (kind === 'Choch' || kind === 'Bos') {
+        pill(xx, yy + (bull ? -18 : 18), tag || (kind === 'Choch' ? (bull ? 'CHoCH ▲' : 'CHoCH ▼') : (bull ? 'BOS ▲' : 'BOS ▼')), bull ? '#2ae888' : '#ff556c', bull ? 'rgba(16,52,36,.9)' : 'rgba(58,18,28,.9)');
+      } else {
+        ctx.fillStyle = fg; ctx.font = '11px system-ui';
+        ctx.fillText((markerShapes[kind] ?? '•') + (tag ? ' ' + tag : ''), xx + 2, yy - 10);
+      }
+    }
+  });
+
+  // Deep effort signal pills.
+  frames.forEach((f, k) => {
+    if (!f.effortLabel) return;
+    const bull = f.effortScore > 0;
+    const p = bull ? f.bar[3] : f.bar[2];
+    if (!inRange(p)) return;
+    const text = (bull ? '▲ ' : '▼ ') + String(f.effortLabel).split('·')[0].trim();
+    pill(x(first + k), y(p) + (bull ? 24 : -24), text, bull ? '#45e4a8' : '#eb8af5', 'rgba(13,20,32,.92)');
+  });
+
+  // Absorption bubbles.
+  frames.forEach((f, k) => {
+    if (!f.heavy) return;
+    const xx = x(first + k);
+    for (const [v, p, col] of [[f.heavy.ask, f.heavy.askTick, '#ff8f70'], [f.heavy.bid, f.heavy.bidTick, '#7dffb0']]) {
+      if (!(v > 0) || !inRange(p)) continue;
+      const radius = Math.max(4, Math.min(18, 6 + Math.sqrt(v) * 0.35));
+      ctx.fillStyle = 'rgba(18,25,36,.72)'; ctx.strokeStyle = col; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(xx, y(p), radius, 0, 7); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '9px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(volText(v), xx, y(p) + 0.5);
+      ctx.textAlign = 'left';
+    }
+  });
+
+  // Zone milestones (touch ring, hold dot) for stack + absorption zones.
+  for (const z of [...(session.zones?.stack ?? []), ...(session.zones?.absorption ?? [])]) {
+    const s = lx(z.startBar), e = z.endBar >= 0 ? lx(z.endBar) : -1;
+    if (s < 0 || s > index || (e >= 0 && e < first)) continue;
+    const center = (z.bottom + z.top) / 2;
+    if (!inRange(center)) continue;
+    const col = z.isBull ? '#2ad8ff' : '#ff984c';
+    const tb = z.firstTouchBar >= 0 ? lx(z.firstTouchBar) : -1;
+    const hb = z.holdBar >= 0 ? lx(z.holdBar) : -1;
+    if (tb >= first && tb <= index) { ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x(tb), y(center), 3, 0, 7); ctx.stroke(); }
+    if (hb >= first && hb <= index) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x(hb), y(center), 2, 0, 7); ctx.fill(); }
+  }
+
+  // Proposed brackets.
+  if (frame.proposed) {
+    const p = frame.proposed, xx = x(index);
+    for (const [value, label, color] of [[p.stopPx, 'SL', '#ef8299'], [p.targetPx, 'TP', '#56dec3'], [p.entry, 'ENT', '#ffe09a']]) {
+      if (!(value > 100)) continue;
+      ctx.fillStyle = color; ctx.fillRect(xx, y(value), right - xx, 1);
+      ctx.fillText(label + ' ' + price(value), xx + 2, y(value) - 8);
+    }
+    ctx.fillStyle = '#ffe09a'; ctx.font = '12px system-ui'; ctx.fillText('★' + p.votes, xx, y(frame.bar[2]) - 9);
+  }
+
+  // Simulated fill levels.
+  const fill = (session.fills ?? []).find(trade => trade.signalTime === frame.bar[0]);
+  if (fill) chosenFill = fill;
+  const activeFill = chosenFill?.signalTime <= frame.bar[0] ? chosenFill : null;
+  el('exit').disabled = !activeFill;
+  if (activeFill) {
+    const start = Math.max(left, x(barAt(activeFill.signalTime)));
+    const end = Math.min(right, x(Math.min(index, barAt(activeFill.exitTime))) + step / 2);
+    const levels = [[activeFill.stop, 'SL', '#ef8299'], [activeFill.target, 'TP', '#56dec3']];
+    if (frame.bar[0] >= activeFill.entryTime) levels.push([activeFill.entry, 'ENTRY', '#ffe09a']);
+    if (frame.bar[0] >= activeFill.exitTime) levels.push([activeFill.exit, activeFill.outcome, '#e2ecf7']);
+    for (const [value, label, color] of levels) {
+      ctx.fillStyle = color;
+      ctx.fillRect(start, y(value), Math.max(step / 2, end - start), 1);
+      ctx.fillText(label + ' ' + price(value), start + 2, y(value) - 8);
+    }
+  }
+
+  // Draw.Text / Draw.Dot / Draw.Triangle events captured from smartDeepEffortsNQ.
+  for (let k = first; k <= index; k++) {
+    const list = eventsByLocal.get(k);
+    if (!list) continue;
+    for (const [, kind, p, text, color] of list) {
+      if (!(p > 0) || !inRange(p)) continue;
+      const xx = x(k), yy = y(p);
+      ctx.fillStyle = color || '#e2ecf7';
+      if (kind === 'Dot') { ctx.beginPath(); ctx.arc(xx, yy, 2.5, 0, 7); ctx.fill(); }
+      else if (kind === 'TriangleUp') { ctx.font = '11px system-ui'; ctx.fillText('▲', xx - 3, yy); }
+      else if (kind === 'TriangleDown') { ctx.font = '11px system-ui'; ctx.fillText('▼', xx - 3, yy); }
+      else if (kind === 'Text' && text) { ctx.font = '9px system-ui'; ctx.fillText(String(text), xx + 2, yy); }
+    }
+  }
+
+  // Phase-start markers from the engine's session-phase state.
+  frames.forEach((f, k) => {
+    if (!f.phaseStart) return;
+    const xx = x(first + k);
+    ctx.strokeStyle = 'rgba(124,227,203,.30)'; ctx.setLineDash([2, 3]);
+    ctx.beginPath(); ctx.moveTo(xx, 16); ctx.lineTo(xx, plotBottom); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#7ce3cb'; ctx.font = '9px system-ui';
+    ctx.fillText(String(f.phaseStart), xx + 2, 12);
+  });
+
+  if (hoverIndex != null && hoverIndex !== index) {
+    const hx = x(hoverIndex);
+    ctx.strokeStyle = '#7ce3cb'; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(hx, 16); ctx.lineTo(hx, plotBottom); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.restore();
+
+  // HUD.
+  const hud = [
+    (frame.regime ?? '') + ' · ' + (frame.structure ?? ''),
+    'Δ ' + frame.bar[6] + ' · CVD ' + (frame.cumulativeDelta ?? '—') + ' · Tape ' + Number(frame.speed || 0).toFixed(1) + '/s ' + (frame.tapeResponse ?? ''),
+    frame.effortLabel ? 'Effort ' + frame.effortLabel + ' ' + frame.effortScore + (frame.effortCvd ? ' · CVD ' + frame.effortCvd : '') : '',
+    frame.sessionPhase ? 'Phase ' + frame.sessionPhase : '',
+    frame.analytical ? 'Analytical ' + (frame.analytical > 0 ? '▲' : '▼') : '',
+    frame.proposed ? '★ ' + frame.proposed.votes + ' · ' + frame.proposed.name : '',
+    frame.deferred ? '↳ deferred · ' + frame.deferred.name : ''
+  ].filter(Boolean);
+  for (const [, text] of session.fixedText ?? []) if (text) hud.push('· ' + text);
+  const hudH = hud.length * 17 + 8;
+  ctx.fillStyle = 'rgba(11,19,32,.86)'; ctx.fillRect(left, 18, 360, hudH);
+  ctx.fillStyle = '#cfe0f2'; ctx.font = '12px system-ui';
+  hud.forEach((line, k) => ctx.fillText(line, left + 6, 30 + k * 17));
+  ctx.fillStyle = '#b6c8db'; ctx.fillText(fmtTime(frame.bar[0]), left, height - 8);
+
+  // Direction strip.
+  const stripTop = plotBottom + 6, rowH = 7;
+  frames.forEach((f, k) => {
+    const dirs = f.directionStrip?.directions;
+    if (!dirs) return;
+    const xx = Math.max(left, x(first + k) - step / 2);
+    for (let r = 0; r < 7; r++) {
+      const side = dirs[r];
+      ctx.fillStyle = side === 2 ? '#956a1f' : side > 0 ? '#168762' : side < 0 ? '#a53041' : '#2f3745';
+      ctx.fillRect(xx, stripTop + r * rowH, Math.max(1, step - 1), rowH - 1);
+    }
+    if (dirs[6] && step >= 6) {
+      ctx.fillStyle = '#deebf9'; ctx.font = '8px system-ui';
+      ctx.fillText(dirs[6] > 0 ? '▲' : '▼', xx + 1, stripTop + 6 * rowH + 3);
+    }
+  });
+  ctx.font = '8px system-ui'; ctx.fillStyle = '#deebf9';
+  stripLabels.forEach((label, r) => ctx.fillText(label, right - 38, stripTop + r * rowH + 3));
+  view.strip = { top: stripTop, rowH, first, step, left, right, count: frames.length };
+
+  // Direction-strip hover tooltip.
+  if (hoverStrip) {
+    const f = session.frames[hoverStrip.index];
+    const note = f?.directionStrip?.notes?.[hoverStrip.row];
+    if (note) {
+      ctx.font = '11px system-ui';
+      const lines = String(note).split('\n');
+      const w = Math.min(width - 24, Math.max(...lines.map(l => ctx.measureText(l).width)) + 16);
+      const h = lines.length * 15 + 8;
+      let bx = Math.max(4, Math.min(width - w - 4, hoverStrip.px - w / 2));
+      let by = Math.max(4, hoverStrip.py - h - 8);
+      ctx.fillStyle = 'rgba(8,13,21,.95)'; ctx.fillRect(bx, by, w, h);
+      ctx.strokeStyle = '#43607a'; ctx.strokeRect(bx, by, w, h);
+      ctx.fillStyle = '#e2ecf7';
+      lines.forEach((line, i) => ctx.fillText(line, bx + 8, by + 14 + i * 15));
+    }
+  }
+
+  // Details panel.
+  const shown = hoverIndex == null ? frame : session.frames[hoverIndex];
+  const sp = shown.proposed;
+  el('detail').textContent = [
+    el('day').value + ' · ' + fmtTime(shown.bar[0]) + ' · شمعة ' + ((hoverIndex ?? index) + 1) + ' / ' + session.frames.length,
+    'Delta ' + shown.bar[6] + ' · CVD ' + (shown.cumulativeDelta ?? '—') +
+      ' · Tape ' + Number(shown.speed || 0).toFixed(1) + ' تنفيذ/ث · ' + (shown.tapeResponse ?? '—'),
+    [shown.regime, shown.structure, shown.profileShape, shown.pattern?.bull?.pattern, shown.pattern?.bear?.pattern].filter(Boolean).join(' · '),
+    'شراء: ' + (shown.context.bull.join(', ') || '—') + ' · بيع: ' + (shown.context.bear.join(', ') || '—'),
+    sp ? 'اتفاق ' + sp.votes + ' · ' + (sp.side > 0 ? 'شراء' : 'بيع') + ' · ' + sp.name + ' · وقف ' + sp.stop + ' · هدف ' + sp.target : '',
+    shown.deferred ? 'مؤجل ' + shown.deferred.votes + ' · ' + (shown.deferred.side > 0 ? 'شراء' : 'بيع') + ' · ' + shown.deferred.name : '',
+    shown.effortLabel ? 'Effort ' + shown.effortLabel + ' [' + shown.effortScore + '] · CVD ' + (shown.effortCvd ?? 0) : '',
+    shown.heavy && (shown.heavy.bid > 0 || shown.heavy.ask > 0) ? 'Absorption Bid ' + shown.heavy.bid + ' @ ' + price(shown.heavy.bidTick) + ' · Ask ' + shown.heavy.ask + ' @ ' + price(shown.heavy.askTick) : '',
+    shown.hvn ? 'HVN ' + price(shown.hvn.low) + '–' + price(shown.hvn.high) + ' · peak ' + shown.hvn.peak : '',
+    shown.directionStrip?.notes?.length ? 'شريط الاتجاه: ' + shown.directionStrip.notes.join(' · ') : '',
+    activeFill && shown.bar[0] >= activeFill.exitTime ? 'خروج ' + activeFill.outcome + ' · ' + price(activeFill.exit) + ' · صافي ' + price(activeFill.net) + ' نقطة' : ''
+  ].filter(Boolean).join(' | ');
+
+  const footprint = el('footprint');
+  if (footprint.closest('details').open) {
+    footprint.replaceChildren(...(shown.footprint ?? []).map(([offset, bid, unknown, ask]) => {
+      const row = document.createElement('tr');
+      for (const value of [price(shown.bar[3] + offset * 0.25), bid, ask, unknown]) {
+        const cell = document.createElement('td'); cell.textContent = value; row.append(cell);
+      }
+      return row;
+    }).reverse());
+  }
+}
+
+el('day').onchange = selectDay;
+canvas.addEventListener('mousemove', e => {
+  if (!view || !session) return;
+  const rect = canvas.getBoundingClientRect();
+  const px = e.clientX - rect.left, py = e.clientY - rect.top;
+  if (view.strip && py >= view.strip.top && py < view.strip.top + 7 * view.strip.rowH) {
+    const col = Math.round((px - view.strip.left) / view.strip.step - 0.5) + view.strip.first;
+    const row = Math.floor((py - view.strip.top) / view.strip.rowH);
+    const clamped = Math.max(0, Math.min(index, col));
+    hoverStrip = { index: clamped, row, px, py };
+    hoverIndex = null;
+    draw();
+    return;
+  }
+  hoverStrip = null;
+  const bar = Math.round((px - view.left) / view.step - 0.5) + view.first;
+  const clamped = Math.max(0, Math.min(index, bar));
+  if (clamped !== hoverIndex) { hoverIndex = clamped; draw(); }
+});
+canvas.addEventListener('mouseleave', () => {
+  if (hoverIndex != null || hoverStrip != null) { hoverIndex = null; hoverStrip = null; draw(); }
+});
+el('cursor').oninput = e => select(Number(e.target.value));
+el('back').onclick = () => select(index - 1);
+el('next').onclick = () => select(index + 1);
+el('exit').onclick = () => { if (chosenFill) select(barAt(chosenFill.exitTime)); };
+el('export').onclick = () => {
+  const file = new Blob([JSON.stringify({ date: el('day').value, rulesVersion: session.rulesVersion,
+    settingsVersion: session.settingsVersion, coverage: session.coverage, trades: session.fills ?? [] }, null, 2)], { type: 'application/json' });
+  const link = document.createElement('a'), url = URL.createObjectURL(file);
+  link.href = url; link.download = 'NQ-Brain-Replay-' + el('day').value + '.json'; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+el('signal').onclick = () => {
+  const next = session.frames.findIndex((f, i) => i > index && (f.proposed?.votes >= 5 || f.deferred));
+  if (next >= 0) select(next);
+};
+el('play').onclick = () => {
+  if (timer) { stop(); return; }
+  if (index === session.frames.length - 1) select(0);
+  el('play').textContent = 'إيقاف';
+  timer = setInterval(() => {
+    if (index === session.frames.length - 1) stop(); else select(index + 1);
+  }, 1000 / Number(el('speed').value));
+};
+el('speed').onchange = () => { if (timer) { stop(); el('play').click(); } };
+window.addEventListener('resize', draw);
+el('footprint').closest('details').addEventListener('toggle', draw);
+if (Object.keys(days).length) selectDay();
+else el('detail').textContent = 'ملف بيانات الريبلاي غير متاح.';
+</script>
+</html>

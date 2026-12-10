@@ -1,0 +1,208 @@
+{
+  "2026-11-25": {
+    "nt8Rows": 7159,
+    "matched": 7156,
+    "exactOhlc": 7155,
+    "exactVolDelta": 7155,
+    "exactRegime": 7156,
+    "exactStructure": 7155,
+    "exactSignal": 7153,
+    "exactScore": 7154,
+    "exactAgree": 7156,
+    "exactTapeFast": 7156,
+    "exactPoc": 7115,
+    "exactVwap": 4447,
+    "missingInHostCount": 3,
+    "hostOnlyInWindowCount": 6,
+    "missingInHostSample": [
+      {
+        "time": "2026-11-25T18:36:06.7160000",
+        "bar": "7584",
+        "close": "25119.75",
+        "delta": "37"
+      },
+      {
+        "time": "2026-11-25T18:36:06.7160000",
+        "bar": "7585",
+        "close": "25109.5",
+        "delta": "0"
+      },
+      {
+        "time": "2026-11-25T18:36:10.9480000",
+        "bar": "7586",
+        "close": "25109.75",
+        "delta": "-8"
+      }
+    ],
+    "hostOnlyInWindowSample": [
+      {
+        "barIndex": 5607,
+        "time": "2026-11-25T18:35:22.200",
+        "ohlc": [
+          25121.75,
+          25130.75,
+          25120.75,
+          25130.75
+        ],
+        "vol": 516,
+        "delta": 102
+      },
+      {
+        "barIndex": 5608,
+        "time": "2026-11-25T18:35:26.528",
+        "ohlc": [
+          25131,
+          25134.25,
+          25124.25,
+          25124.25
+        ],
+        "vol": 127,
+        "delta": -5
+      },
+      {
+        "barIndex": 5609,
+        "time": "2026-11-25T18:35:38.508",
+        "ohlc": [
+          25124,
+          25124,
+          25114,
+          25114
+        ],
+        "vol": 204,
+        "delta": -4
+      },
+      {
+        "barIndex": 5610,
+        "time": "2026-11-25T18:35:51.056",
+        "ohlc": [
+          25113.75,
+          25119,
+          25109,
+          25109
+        ],
+        "vol": 302,
+        "delta": -46
+      },
+      {
+        "barIndex": 5611,
+        "time": "2026-11-25T18:36:03.140",
+        "ohlc": [
+          25108.75,
+          25109.25,
+          25099.25,
+          25099.25
+        ],
+        "vol": 397,
+        "delta": 1
+      }
+    ]
+  },
+  "2026-11-26": {
+    "nt8Rows": 94,
+    "matched": 94,
+    "exactOhlc": 94,
+    "exactVolDelta": 94,
+    "exactRegime": 94,
+    "exactStructure": 94,
+    "exactSignal": 94,
+    "exactScore": 94,
+    "exactAgree": 94,
+    "exactTapeFast": 94,
+    "exactPoc": 94,
+    "exactVwap": 94,
+    "missingInHostCount": 0,
+    "hostOnlyInWindowCount": 0,
+    "missingInHostSample": [],
+    "hostOnlyInWindowSample": []
+  },
+  "2026-11-27": {
+    "nt8Rows": 319,
+    "matched": 319,
+    "exactOhlc": 319,
+    "exactVolDelta": 319,
+    "exactRegime": 295,
+    "exactStructure": 319,
+    "exactSignal": 307,
+    "exactScore": 309,
+    "exactAgree": 314,
+    "exactTapeFast": 319,
+    "exactPoc": 319,
+    "exactVwap": 319,
+    "missingInHostCount": 0,
+    "hostOnlyInWindowCount": 0,
+    "missingInHostSample": [],
+    "hostOnlyInWindowSample": []
+  },
+  "2026-11-30": {
+    "nt8Rows": 233,
+    "matched": 233,
+    "exactOhlc": 233,
+    "exactVolDelta": 233,
+    "exactRegime": 233,
+    "exactStructure": 233,
+    "exactSignal": 233,
+    "exactScore": 233,
+    "exactAgree": 233,
+    "exactTapeFast": 233,
+    "exactPoc": 233,
+    "exactVwap": 233,
+    "missingInHostCount": 0,
+    "hostOnlyInWindowCount": 0,
+    "missingInHostSample": [],
+    "hostOnlyInWindowSample": []
+  },
+  "2026-12-01": {
+    "nt8Rows": 123,
+    "matched": 123,
+    "exactOhlc": 123,
+    "exactVolDelta": 123,
+    "exactRegime": 123,
+    "exactStructure": 123,
+    "exactSignal": 123,
+    "exactScore": 123,
+    "exactAgree": 123,
+    "exactTapeFast": 123,
+    "exactPoc": 123,
+    "exactVwap": 123,
+    "missingInHostCount": 0,
+    "hostOnlyInWindowCount": 0,
+    "missingInHostSample": [],
+    "hostOnlyInWindowSample": []
+  },
+  "2026-12-02": {
+    "nt8Rows": 108,
+    "matched": 108,
+    "exactOhlc": 108,
+    "exactVolDelta": 107,
+    "exactRegime": 108,
+    "exactStructure": 108,
+    "exactSignal": 107,
+    "exactScore": 107,
+    "exactAgree": 107,
+    "exactTapeFast": 108,
+    "exactPoc": 108,
+    "exactVwap": 108,
+    "missingInHostCount": 0,
+    "hostOnlyInWindowCount": 0,
+    "missingInHostSample": [],
+    "hostOnlyInWindowSample": []
+  },
+  "2026-12-03": {
+    "nt8Rows": 132,
+    "matched": 132,
+    "exactOhlc": 132,
+    "exactVolDelta": 132,
+    "exactRegime": 132,
+    "exactStructure": 132,
+    "exactSignal": 132,
+    "exactScore": 132,
+    "exactAgree": 132,
+    "exactTapeFast": 132,
+    "exactPoc": 132,
+    "exactVwap": 132,
+    "missingInHostCount": 0,
+    "hostOnlyInWindowCount": 0,
+    "missingInHostSample": [],
+    "hostOnlyInWindowSample": []
+  }
+}

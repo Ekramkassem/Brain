@@ -1,0 +1,266 @@
+{
+  "sessions": {
+    "2026-11-25": {
+      "nt8ResearchRows": 7159,
+      "nt8Window": "07:00:10.044 - 22:45:15.736",
+      "hostBarsInWindow": 7162,
+      "barCountDiff": 3,
+      "indexMatchedOverReference": "7155/7159"
+    },
+    "2026-11-26": {
+      "nt8ResearchRows": 94,
+      "nt8Window": "07:00:02.752 - 08:12:00.108",
+      "hostBarsInWindow": 94,
+      "barCountDiff": 0,
+      "indexMatchedOverReference": "94/94"
+    },
+    "2026-11-27": {
+      "nt8ResearchRows": 319,
+      "nt8Window": "07:00:09.920 - 10:44:59.220",
+      "hostBarsInWindow": 319,
+      "barCountDiff": 0,
+      "indexMatchedOverReference": "319/319"
+    },
+    "2026-11-30": {
+      "nt8ResearchRows": 233,
+      "nt8Window": "07:00:04.092 - 10:18:26.900",
+      "hostBarsInWindow": 233,
+      "barCountDiff": 0,
+      "indexMatchedOverReference": "233/233"
+    },
+    "2026-12-01": {
+      "nt8ResearchRows": 123,
+      "nt8Window": "07:00:03.312 - 08:47:58.236",
+      "hostBarsInWindow": 123,
+      "barCountDiff": 0,
+      "indexMatchedOverReference": "123/123"
+    },
+    "2026-12-02": {
+      "nt8ResearchRows": 108,
+      "nt8Window": "07:00:10.096 - 08:56:30.584",
+      "hostBarsInWindow": 108,
+      "barCountDiff": 0,
+      "indexMatchedOverReference": "107/108"
+    },
+    "2026-12-03": {
+      "nt8ResearchRows": 132,
+      "nt8Window": "07:00:20.288 - 09:03:56.436",
+      "hostBarsInWindow": 132,
+      "barCountDiff": 0,
+      "indexMatchedOverReference": "132/132"
+    }
+  },
+  "stack": {
+    "referenceEventBars": 277,
+    "hostEventBars": 277,
+    "matchedBull": 145,
+    "matchedBear": 140,
+    "missedBull": 0,
+    "missedBear": 0,
+    "hostOnlyBars": 0,
+    "referenceBullBars": 145,
+    "referenceBearBars": 140,
+    "referenceBothBitBars": [
+      162,
+      282,
+      384,
+      605,
+      987,
+      1275,
+      2383,
+      2788
+    ],
+    "referencePerSideOccurrences": 285,
+    "note": "Reference = NQ-20261203-original-stack-replay.json from the original C# stack functions; host = first bar each Stack band appears, per side. The 145 + 140 = 285 per-side occurrences fall on 277 distinct bars because 8 bars carry both bits; 277 is the correct distinct-bar count."
+  },
+  "signals": {
+    "2026-11-25": {
+      "reference": {
+        "candidates": 515,
+        "proposals": 380,
+        "stars": 99,
+        "deferred": 73
+      },
+      "host": {
+        "candidates": 515,
+        "proposals": 381,
+        "stars": 99,
+        "deferred": 73,
+        "stopRuns": 385,
+        "sweeps": 647,
+        "zoneReactions": 234
+      },
+      "deltas": {
+        "proposals": 1,
+        "stars": 0,
+        "deferred": 0
+      },
+      "referenceIsNinjaTrader": false
+    },
+    "2026-11-26": {
+      "reference": {
+        "candidates": 109,
+        "proposals": 73,
+        "stars": 31,
+        "deferred": 6
+      },
+      "host": {
+        "candidates": 119,
+        "proposals": 81,
+        "stars": 33,
+        "deferred": 7,
+        "stopRuns": 40,
+        "sweeps": 144,
+        "zoneReactions": 55
+      },
+      "deltas": {
+        "proposals": 8,
+        "stars": 2,
+        "deferred": 1
+      },
+      "referenceIsNinjaTrader": false
+    },
+    "2026-11-27": {
+      "reference": {
+        "candidates": 230,
+        "proposals": 176,
+        "stars": 50,
+        "deferred": 34
+      },
+      "host": {
+        "candidates": 229,
+        "proposals": 176,
+        "stars": 51,
+        "deferred": 35,
+        "stopRuns": 122,
+        "sweeps": 288,
+        "zoneReactions": 96
+      },
+      "deltas": {
+        "proposals": 0,
+        "stars": 1,
+        "deferred": 1
+      },
+      "referenceIsNinjaTrader": false
+    },
+    "2026-11-30": {
+      "reference": {
+        "candidates": 281,
+        "proposals": 186,
+        "stars": 71,
+        "deferred": 35
+      },
+      "host": {
+        "candidates": 282,
+        "proposals": 188,
+        "stars": 73,
+        "deferred": 35,
+        "stopRuns": 251,
+        "sweeps": 293,
+        "zoneReactions": 113
+      },
+      "deltas": {
+        "proposals": 2,
+        "stars": 2,
+        "deferred": 0
+      },
+      "referenceIsNinjaTrader": false
+    },
+    "2026-12-01": {
+      "reference": {
+        "candidates": 274,
+        "proposals": 190,
+        "stars": 75,
+        "deferred": 40
+      },
+      "host": {
+        "candidates": 283,
+        "proposals": 200,
+        "stars": 75,
+        "deferred": 41,
+        "stopRuns": 358,
+        "sweeps": 227,
+        "zoneReactions": 78
+      },
+      "deltas": {
+        "proposals": 10,
+        "stars": 0,
+        "deferred": 1
+      },
+      "referenceIsNinjaTrader": false
+    },
+    "2026-12-02": {
+      "reference": {
+        "candidates": 225,
+        "proposals": 146,
+        "stars": 41,
+        "deferred": 32
+      },
+      "host": {
+        "candidates": 226,
+        "proposals": 145,
+        "stars": 43,
+        "deferred": 32,
+        "stopRuns": 107,
+        "sweeps": 172,
+        "zoneReactions": 61
+      },
+      "deltas": {
+        "proposals": -1,
+        "stars": 2,
+        "deferred": 0
+      },
+      "referenceIsNinjaTrader": false
+    },
+    "2026-12-03": {
+      "reference": {
+        "candidates": 282,
+        "proposals": 204,
+        "stars": 67,
+        "deferred": 39
+      },
+      "host": {
+        "candidates": 298,
+        "proposals": 217,
+        "stars": 72,
+        "deferred": 42,
+        "stopRuns": 294,
+        "sweeps": 259,
+        "zoneReactions": 82
+      },
+      "deltas": {
+        "proposals": 13,
+        "stars": 5,
+        "deferred": 3
+      },
+      "referenceIsNinjaTrader": false
+    }
+  },
+  "limitations": [
+    "Saved brain signal counts come from the local JS reconstruction, not from NinjaTrader; they are a cross-check only.",
+    "Separate Bid/Ask exports exist only for 2026-11-27 (from 00:00) and 2026-12-02 (to 16:11). Head/tail segments and the other five sessions use the BBO embedded in Last, labelled per session in coverage.quoteSource.",
+    "Level 2 outputs (live depth shading, DOM changes, full DOM ladder, heatmap, iceberg and wall markers) are unavailable: the exports contain trades and quotes only. Stop Profile is NOT in this group - the original fills it from trade ticks in OnMarketData.",
+    "The NT8 research CSV rows cover partial sessions; the window comparison counts host bars inside the same time window. The 2026-11-25 +3 difference cannot be localized because NT8 per-bar records are absent.",
+    "The saved stack replay covers one session (2026-12-03).",
+    "Timestamp assumption: exports carry millisecond stamps; equal timestamps are ordered Bid, Ask, Last, and bars use the last trade stamp."
+  ],
+  "barFields": {
+    "session": "2026-11-25",
+    "referenceRows": 8609,
+    "hostFrames": 8610,
+    "compared": 8609,
+    "matches": {
+      "epochMs": 8609,
+      "open": 8609,
+      "high": 8609,
+      "low": 8609,
+      "close": 8609,
+      "volume": 8609,
+      "delta": 8609
+    },
+    "footprintMatches": 8609,
+    "duplicateTimestampsInReference": 4,
+    "extraHostFrames": 1,
+    "note": "Compared positionally because the reference contains 4 duplicate timestamps; the host has one extra final session-close bar the JS reference never flushes. Reference is the JS builder, not NinjaTrader."
+  }
+}

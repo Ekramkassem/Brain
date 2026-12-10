@@ -1,0 +1,468 @@
+{
+  "generatedAt": "2026-12-09T11:09:53.369Z",
+  "rulesVersion": "05f15f923c34c8b389732544cfacdaac177ea443912df3a1db606c6c77577a5c",
+  "sessions": [
+    {
+      "date": "2026-11-25",
+      "bars": 8610,
+      "warmupBars": 0,
+      "signals": {
+        "candidates": 515,
+        "proposals": 381,
+        "stars": 99,
+        "deferred": 73,
+        "stopRuns": 385,
+        "sweeps": 647,
+        "zoneReactions": 234
+      },
+      "zones": {
+        "stack": 410,
+        "effort": 511,
+        "absorption": 287,
+        "retest50": 28,
+        "pocs": 0,
+        "hvn": 31
+      },
+      "fills": 88,
+      "deferredFills": 36,
+      "renderSamples": [
+        {
+          "bar": 22,
+          "commands": 426
+        },
+        {
+          "bar": 26,
+          "commands": 464
+        },
+        {
+          "bar": 27,
+          "commands": 481
+        },
+        {
+          "bar": 28,
+          "commands": 492
+        },
+        {
+          "bar": 29,
+          "commands": 503
+        },
+        {
+          "bar": 30,
+          "commands": 515
+        },
+        {
+          "bar": 31,
+          "commands": 521
+        },
+        {
+          "bar": 32,
+          "commands": 530
+        },
+        {
+          "bar": 33,
+          "commands": 546
+        },
+        {
+          "bar": 35,
+          "commands": 571
+        }
+      ]
+    },
+    {
+      "date": "2026-11-26",
+      "bars": 1749,
+      "warmupBars": 8610,
+      "signals": {
+        "candidates": 119,
+        "proposals": 81,
+        "stars": 33,
+        "deferred": 7,
+        "stopRuns": 40,
+        "sweeps": 144,
+        "zoneReactions": 55
+      },
+      "zones": {
+        "stack": 47,
+        "effort": 74,
+        "absorption": 78,
+        "retest50": 4,
+        "pocs": 1,
+        "hvn": 116
+      },
+      "fills": 29,
+      "deferredFills": 5,
+      "renderSamples": [
+        {
+          "bar": 22,
+          "commands": 220
+        },
+        {
+          "bar": 26,
+          "commands": 252
+        },
+        {
+          "bar": 27,
+          "commands": 266
+        },
+        {
+          "bar": 28,
+          "commands": 276
+        },
+        {
+          "bar": 29,
+          "commands": 285
+        },
+        {
+          "bar": 30,
+          "commands": 297
+        },
+        {
+          "bar": 31,
+          "commands": 303
+        },
+        {
+          "bar": 32,
+          "commands": 312
+        },
+        {
+          "bar": 33,
+          "commands": 327
+        },
+        {
+          "bar": 35,
+          "commands": 354
+        }
+      ]
+    },
+    {
+      "date": "2026-11-27",
+      "bars": 3442,
+      "warmupBars": 10359,
+      "signals": {
+        "candidates": 239,
+        "proposals": 178,
+        "stars": 61,
+        "deferred": 36,
+        "stopRuns": 122,
+        "sweeps": 295,
+        "zoneReactions": 89
+      },
+      "zones": {
+        "stack": 285,
+        "effort": 130,
+        "absorption": 127,
+        "retest50": 28,
+        "pocs": 2,
+        "hvn": 77
+      },
+      "fills": 50,
+      "deferredFills": 18,
+      "renderSamples": [
+        {
+          "bar": 22,
+          "commands": 220
+        },
+        {
+          "bar": 26,
+          "commands": 252
+        },
+        {
+          "bar": 27,
+          "commands": 266
+        },
+        {
+          "bar": 28,
+          "commands": 276
+        },
+        {
+          "bar": 29,
+          "commands": 285
+        },
+        {
+          "bar": 30,
+          "commands": 297
+        },
+        {
+          "bar": 31,
+          "commands": 303
+        },
+        {
+          "bar": 32,
+          "commands": 312
+        },
+        {
+          "bar": 33,
+          "commands": 327
+        },
+        {
+          "bar": 35,
+          "commands": 354
+        }
+      ]
+    },
+    {
+      "date": "2026-11-30",
+      "bars": 3761,
+      "warmupBars": 13801,
+      "signals": {
+        "candidates": 282,
+        "proposals": 188,
+        "stars": 73,
+        "deferred": 35,
+        "stopRuns": 251,
+        "sweeps": 293,
+        "zoneReactions": 113
+      },
+      "zones": {
+        "stack": 372,
+        "effort": 234,
+        "absorption": 149,
+        "retest50": 28,
+        "pocs": 2,
+        "hvn": 87
+      },
+      "fills": 65,
+      "deferredFills": 17,
+      "renderSamples": [
+        {
+          "bar": 22,
+          "commands": 220
+        },
+        {
+          "bar": 26,
+          "commands": 252
+        },
+        {
+          "bar": 27,
+          "commands": 266
+        },
+        {
+          "bar": 28,
+          "commands": 276
+        },
+        {
+          "bar": 29,
+          "commands": 285
+        },
+        {
+          "bar": 30,
+          "commands": 297
+        },
+        {
+          "bar": 31,
+          "commands": 303
+        },
+        {
+          "bar": 32,
+          "commands": 312
+        },
+        {
+          "bar": 33,
+          "commands": 327
+        },
+        {
+          "bar": 35,
+          "commands": 354
+        }
+      ]
+    },
+    {
+      "date": "2026-12-01",
+      "bars": 3067,
+      "warmupBars": 17562,
+      "signals": {
+        "candidates": 283,
+        "proposals": 200,
+        "stars": 75,
+        "deferred": 41,
+        "stopRuns": 358,
+        "sweeps": 227,
+        "zoneReactions": 78
+      },
+      "zones": {
+        "stack": 350,
+        "effort": 222,
+        "absorption": 114,
+        "retest50": 28,
+        "pocs": 2,
+        "hvn": 125
+      },
+      "fills": 62,
+      "deferredFills": 22,
+      "renderSamples": [
+        {
+          "bar": 22,
+          "commands": 220
+        },
+        {
+          "bar": 26,
+          "commands": 252
+        },
+        {
+          "bar": 27,
+          "commands": 266
+        },
+        {
+          "bar": 28,
+          "commands": 276
+        },
+        {
+          "bar": 29,
+          "commands": 285
+        },
+        {
+          "bar": 30,
+          "commands": 297
+        },
+        {
+          "bar": 31,
+          "commands": 303
+        },
+        {
+          "bar": 32,
+          "commands": 312
+        },
+        {
+          "bar": 33,
+          "commands": 327
+        },
+        {
+          "bar": 35,
+          "commands": 354
+        }
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "bars": 2403,
+      "warmupBars": 20629,
+      "signals": {
+        "candidates": 234,
+        "proposals": 177,
+        "stars": 52,
+        "deferred": 34,
+        "stopRuns": 107,
+        "sweeps": 173,
+        "zoneReactions": 72
+      },
+      "zones": {
+        "stack": 445,
+        "effort": 140,
+        "absorption": 120,
+        "retest50": 28,
+        "pocs": 3,
+        "hvn": 155
+      },
+      "fills": 46,
+      "deferredFills": 13,
+      "renderSamples": [
+        {
+          "bar": 22,
+          "commands": 220
+        },
+        {
+          "bar": 26,
+          "commands": 252
+        },
+        {
+          "bar": 27,
+          "commands": 266
+        },
+        {
+          "bar": 28,
+          "commands": 276
+        },
+        {
+          "bar": 29,
+          "commands": 285
+        },
+        {
+          "bar": 30,
+          "commands": 297
+        },
+        {
+          "bar": 31,
+          "commands": 303
+        },
+        {
+          "bar": 32,
+          "commands": 312
+        },
+        {
+          "bar": 33,
+          "commands": 327
+        },
+        {
+          "bar": 35,
+          "commands": 354
+        }
+      ]
+    },
+    {
+      "date": "2026-12-03",
+      "bars": 3489,
+      "warmupBars": 23032,
+      "signals": {
+        "candidates": 297,
+        "proposals": 218,
+        "stars": 72,
+        "deferred": 42,
+        "stopRuns": 294,
+        "sweeps": 259,
+        "zoneReactions": 84
+      },
+      "zones": {
+        "stack": 337,
+        "effort": 258,
+        "absorption": 156,
+        "retest50": 28,
+        "pocs": 3,
+        "hvn": 97
+      },
+      "fills": 67,
+      "deferredFills": 21,
+      "renderSamples": [
+        {
+          "bar": 22,
+          "commands": 220
+        },
+        {
+          "bar": 26,
+          "commands": 252
+        },
+        {
+          "bar": 27,
+          "commands": 266
+        },
+        {
+          "bar": 28,
+          "commands": 276
+        },
+        {
+          "bar": 29,
+          "commands": 285
+        },
+        {
+          "bar": 30,
+          "commands": 297
+        },
+        {
+          "bar": 31,
+          "commands": 303
+        },
+        {
+          "bar": 32,
+          "commands": 312
+        },
+        {
+          "bar": 33,
+          "commands": 327
+        },
+        {
+          "bar": 35,
+          "commands": 354
+        }
+      ]
+    }
+  ]
+}
