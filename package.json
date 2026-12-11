@@ -1,0 +1,12 @@
+{
+  "name": "orderflow-brain-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "OrderFlow Brain Studio — Standalone NT8 Orderflow Replay, Signal Lab, and Combination Lab",
+  "scripts": {
+    "dev": "node nq-brain-server.cjs",
+    "start": "node nq-brain-server.cjs",
+    "build": "node --check nq-brain-server.cjs && node --check nq-js-engine-fallback.cjs",
+    "lint": "node --check nq-brain-server.cjs && node --check nq-js-engine-fallback.cjs && node --check app/drawings.js && node --check app/app.js && node --check app/chart.js && node --check app/lab.js && node --check app/combolab.js && node --check app/apibase.js"
+  }
+}

@@ -44,7 +44,7 @@ class BrainCombinationLab {
     if (this._el('clSavedCount')) this._el('clSavedCount').textContent = String(this.saved.length);
     if (!this.catalog) {
       try {
-        const res = await fetch('/api/lab/catalog');
+        const res = await (window.ofbFetch || fetch)('/api/lab/catalog');
         if (res.ok) {
           this.catalog = await res.json();
           this.renderBuilderChips();
@@ -198,7 +198,7 @@ class BrainCombinationLab {
       exclude: Array.from(this.exclude)
     };
     try {
-      const res = await fetch('/api/lab/custom-test', {
+      const res = await (window.ofbFetch || fetch)('/api/lab/custom-test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -393,7 +393,7 @@ class BrainCombinationLab {
     const wrap = this._el('clDiscoveryWrap');
     if (wrap) wrap.innerHTML = `<span class="muted small">${mode === 'random' ? 'Generating random combinations...' : 'Scanning smart recommendations...'}</span>`;
     try {
-      const res = await fetch('/api/lab/discover', {
+      const res = await (window.ofbFetch || fetch)('/api/lab/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode, horizon: this._el('clHorizon')?.value || '15m', minTrades: 15 })
@@ -441,7 +441,7 @@ class BrainCombinationLab {
     const wrap = this._el('clDiscoveryWrap');
     if (wrap) wrap.innerHTML = '<span class="muted small">Testing all remaining conditions to find the best add-on...</span>';
     try {
-      const res = await fetch('/api/lab/optimize-addons', {
+      const res = await (window.ofbFetch || fetch)('/api/lab/optimize-addons', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -596,7 +596,7 @@ class BrainCombinationLab {
   async inspectBar(date, frame) {
     if (!date || !frame) return;
     try {
-      const res = await fetch('/api/lab/inspect-bar', {
+      const res = await (window.ofbFetch || fetch)('/api/lab/inspect-bar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

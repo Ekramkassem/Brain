@@ -17,6 +17,7 @@
  */
 
 const http = require('node:http');
+const https = require('node:https');
 const net = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -37,6 +38,11 @@ const {
   runAutoAddOnOptimizer,
   evaluateChartSignals
 } = require('./nq-combination-engine.cjs');
+const {
+  getSchemaFromCSharp,
+  runJsEngineForBarFile,
+  runJsEngineForLiveRows
+} = require('./nq-js-engine-fallback.cjs');
 
 const ROOT = __dirname;
 const APP_DIR = path.join(ROOT, 'app');
@@ -46,9 +52,9 @@ const REPORTS_DIR = path.join(ROOT, 'reports');
 const SESSION_REPORTS_DIR = path.join(REPORTS_DIR, 'sessions');
 const HOST_EXE = path.join(ROOT, 'BrainStandaloneHost', 'bin', 'Release', 'net8.0-windows', 'BrainStandaloneHost.exe');
 
-const DEFAULT_PORT = parseInt(process.env.BRAIN_PORT || '4190', 10);
+const DEFAULT_PORT = parseInt(process.env.PORT || process.env.BRAIN_PORT || '3000', 10);
 const NT8_BRIDGE_PORT = parseInt(process.env.NT8_BRIDGE_PORT || '4191', 10);
-const HOST = '127.0.0.1';
+const HOST = process.env.HOST || '0.0.0.0';
 
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 fs.mkdirSync(SETTINGS_DIR, { recursive: true });
@@ -701,9 +707,44 @@ function scheduleLiveEngineUpdate(sessionDate) {
 }
 
 async function runLiveEngineUpdateAsync(sessionDate) {
-  if (!fs.existsSync(HOST_EXE)) return null;
   const liveRows = liveState.builder?.sessions.get(sessionDate) || [];
   if (!liveRows.length) return null;
+
+  if (!fs.existsSync(HOST_EXE)) {
+    const barFiles = listAvailableBarFiles();
+    const sortedDates = Array.from(barFiles.keys()).sort();
+    const baseSettingsPath = findSettingsForDate(sortedDates[sortedDates.length - 1] || sessionDate);
+    const mergedSettings = {
+      ...parseSettingsCsv(baseSettingsPath),
+      ...liveState.userSettings
+    };
+    const sourceLabel = liveState.mode === 'rithmic'
+      ? `Rithmic Live (${liveState.symbol}) [JS Engine]`
+      : liveState.mode === 'nt8-bridge'
+        ? `NT8 Live (${liveState.symbol}) [JS Engine]`
+        : `Live Simulator (${liveState.symbol}) [JS Engine]`;
+    const session = runJsEngineForLiveRows(sessionDate, liveRows, mergedSettings, SETTINGS_DIR, { sourceLabel });
+    session.fills = simulateBarFills(session.frames);
+    liveState.engineSyncedCount = liveRows.length;
+    const dom = buildDomSnapshot();
+    const lastFrame = session.frames.at(-1);
+    if (lastFrame) {
+      lastFrame.hud = computeLiveL2Hud(dom, lastFrame.bar?.[4] || liveState.lastPrice || 0, lastFrame.hud);
+      if (dom) {
+        dom.upTarget = liveState.lastUpTarget || 0;
+        dom.downTarget = liveState.lastDownTarget || 0;
+      }
+    }
+    liveState.liveEngineSession = session;
+    broadcastSse('engineUpdate', {
+      sessionDate,
+      closedBars: liveState.engineSyncedCount,
+      formingFrame: buildFormingFrameSnapshot(),
+      dom,
+      session: stripOldFootprintsForSse(session, 60)
+    });
+    return session;
+  }
 
   const t0 = Date.now();
 
@@ -1100,13 +1141,15 @@ function findSettingsForDate(date) {
 function getSchema() {
   if (schemaCache) return schemaCache;
   if (!fs.existsSync(HOST_EXE)) {
-    throw new Error('BrainStandaloneHost.exe not found. Run dotnet build first.');
+    const latestSettingsPath = findSettingsForDate('9999-99-99');
+    schemaCache = getSchemaFromCSharp(ROOT, parseSettingsCsv(latestSettingsPath));
+  } else {
+    const stdout = execFileSync(HOST_EXE, ['--dump-schema'], {
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024
+    });
+    schemaCache = JSON.parse(stdout);
   }
-  const stdout = execFileSync(HOST_EXE, ['--dump-schema'], {
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024
-  });
-  schemaCache = JSON.parse(stdout);
   if (Array.isArray(schemaCache.cvdProperties)) {
     const existing = new Set(schemaCache.cvdProperties.map(p => p.name));
     const extraCvdProps = [
@@ -1235,6 +1278,13 @@ function loadSession(date) {
     }
     sessionMemCache.set(date, data);
     return data;
+  }
+  if (!fs.existsSync(HOST_EXE) && listAvailableBarFiles().has(date)) {
+    try {
+      return recalculateSession(date, {}, { saveToCache: true });
+    } catch (e) {
+      console.warn(`[BrainStudio] JS fallback failed for ${date}:`, e.message);
+    }
   }
   return null;
 }
@@ -1720,6 +1770,10 @@ async function recalculateSessionAsync(date, settingsOverrides = {}, options = {
     throw new Error(`No cached 40-Range bar file found for ${date} (expected NQ-${date.replaceAll('-', '')}-local-bars.json).`);
   }
 
+  if (!fs.existsSync(HOST_EXE)) {
+    return recalculateSession(date, settingsOverrides, options);
+  }
+
   const sortedDates = Array.from(barFiles.keys()).sort();
   const idx = sortedDates.indexOf(date);
   const inputBars = [];
@@ -1773,22 +1827,33 @@ async function recalculateSessionAsync(date, settingsOverrides = {}, options = {
 }
 
 function recalculateSession(date, settingsOverrides = {}, options = {}) {
-  // Kept for sync callers; delegates to same fast flags
-  if (!fs.existsSync(HOST_EXE)) {
-    throw new Error('BrainStandaloneHost.exe not found. Please build BrainStandaloneHost first.');
-  }
   const barFiles = listAvailableBarFiles();
   if (!barFiles.has(date)) {
     throw new Error(`No cached 40-Range bar file found for ${date} (expected NQ-${date.replaceAll('-', '')}-local-bars.json).`);
   }
+  const targetBarFile = barFiles.get(date);
+  const baseSettingsPath = findSettingsForDate(date);
+  const mergedSettings = { ...parseSettingsCsv(baseSettingsPath), ...settingsOverrides };
+
+  if (!fs.existsSync(HOST_EXE)) {
+    const session = runJsEngineForBarFile(date, targetBarFile, mergedSettings, SETTINGS_DIR, {
+      sourceLabel: options.sourceLabel || 'JS OrderFlow Engine (Standalone)'
+    });
+    session.fills = simulateBarFills(session.frames);
+    sessionMemCache.set(date, session);
+    if (options.saveToCache) {
+      fs.writeFileSync(path.join(CACHE_DIR, `${date}.json`), JSON.stringify(session));
+      fs.writeFileSync(path.join(CACHE_DIR, `${date}.meta.json`), JSON.stringify(summarizeSession(date, session, true)));
+    }
+    try { saveSessionSignalReport(session); } catch {}
+    return session;
+  }
+
   const sortedDates = Array.from(barFiles.keys()).sort();
   const idx = sortedDates.indexOf(date);
   const inputBars = [];
   if (idx > 0) inputBars.push(barFiles.get(sortedDates[idx - 1]));
-  const targetBarFile = barFiles.get(date);
   inputBars.push(targetBarFile);
-  const baseSettingsPath = findSettingsForDate(date);
-  const mergedSettings = { ...parseSettingsCsv(baseSettingsPath), ...settingsOverrides };
   let fpIndex = null;
   try { fpIndex = buildRawFootprintIndex(JSON.parse(fs.readFileSync(targetBarFile, 'utf8')).rows); } catch {}
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-live-'));
@@ -1925,17 +1990,140 @@ function serveStatic(req, res, urlPath) {
   fs.createReadStream(fullPath).pipe(res);
 }
 
+function isAllowedProxyTarget(targetStr) {
+  try {
+    const u = new URL(targetStr);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === '::1' ||
+      h === '0.0.0.0' ||
+      h.startsWith('10.') ||
+      h.startsWith('192.168.') ||
+      h.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+      h.endsWith('.local') ||
+      h.endsWith('.internal')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function proxyToRemoteApi(req, res, parsedUrl) {
+  const targetBase = (parsedUrl.searchParams.get('__target') || '').trim().replace(/\/+$/, '');
+  const apiPath = parsedUrl.pathname.slice('/_proxy'.length);
+  if (!apiPath.startsWith('/api/') || !isAllowedProxyTarget(targetBase)) {
+    return sendJson(res, 400, { error: 'Invalid remote API proxy target' });
+  }
+  const fwdParams = new URLSearchParams(parsedUrl.searchParams);
+  fwdParams.delete('__target');
+  const qs = fwdParams.toString();
+  const upstreamUrl = new URL(apiPath + (qs ? '?' + qs : ''), targetBase + '/');
+
+  const reqHeaders = {
+    'ngrok-skip-browser-warning': 'true',
+    'user-agent': 'OrderFlowBrainStudio-Proxy/1.0'
+  };
+  if (req.headers['content-type']) reqHeaders['content-type'] = req.headers['content-type'];
+  if (req.headers['accept']) reqHeaders['accept'] = req.headers['accept'];
+  if (req.headers['accept-encoding'] && apiPath !== '/api/live/stream') {
+    reqHeaders['accept-encoding'] = req.headers['accept-encoding'];
+  }
+  if (req.headers['content-length']) reqHeaders['content-length'] = req.headers['content-length'];
+
+  const clientMod = upstreamUrl.protocol === 'https:' ? https : http;
+  const upstreamReq = clientMod.request(
+    upstreamUrl,
+    { method: req.method, headers: reqHeaders },
+    (upstreamRes) => {
+      const status = upstreamRes.statusCode || 502;
+      const ct = String(upstreamRes.headers['content-type'] || '').toLowerCase();
+      const ngrokCode = upstreamRes.headers['ngrok-error-code'] || '';
+      const isSse = apiPath === '/api/live/stream';
+      const isHtmlError = ct.includes('text/html') || Boolean(ngrokCode) || (status >= 400 && !ct.includes('application/json'));
+
+      if (isHtmlError && (!isSse || status >= 400 || ngrokCode)) {
+        upstreamRes.resume();
+        const reason = ngrokCode
+          ? `Remote ngrok tunnel error (${ngrokCode}, HTTP ${status})`
+          : `Remote API returned non-JSON response (HTTP ${status})`;
+        res.writeHead(502, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-cache, no-store',
+          'X-Ofb-Remote-Unavailable': '1',
+          'X-Ofb-Remote-Reason': reason
+        });
+        return res.end(JSON.stringify({
+          error: reason,
+          remoteUnavailable: true,
+          upstreamStatus: status,
+          ngrokErrorCode: ngrokCode || undefined
+        }));
+      }
+
+      const outHeaders = {};
+      for (const [k, v] of Object.entries(upstreamRes.headers)) {
+        const lk = k.toLowerCase();
+        if (lk === 'transfer-encoding' || lk === 'connection' || lk === 'keep-alive') continue;
+        outHeaders[k] = v;
+      }
+      outHeaders['Access-Control-Allow-Origin'] = '*';
+      outHeaders['Cache-Control'] = 'no-cache, no-store';
+      res.writeHead(status, outHeaders);
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+      upstreamRes.pipe(res);
+    }
+  );
+
+  upstreamReq.on('error', (err) => {
+    if (!res.headersSent) {
+      res.writeHead(502, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-cache, no-store',
+        'X-Ofb-Remote-Unavailable': '1',
+        'X-Ofb-Remote-Reason': 'Remote API unreachable: ' + err.message
+      });
+      res.end(JSON.stringify({ error: 'Remote API unreachable: ' + err.message, remoteUnavailable: true }));
+    } else {
+      try { res.end(); } catch {}
+    }
+  });
+
+  req.on('close', () => {
+    if (!upstreamReq.destroyed) upstreamReq.destroy();
+  });
+
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    upstreamReq.end();
+  } else {
+    req.pipe(upstreamReq);
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, ngrok-skip-browser-warning');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
-  const url = new URL(req.url, `http://${HOST}`);
+  const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
   const p = url.pathname;
+
+  if (p.startsWith('/_proxy/api/')) {
+    return proxyToRemoteApi(req, res, url);
+  }
 
   try {
     if (p === '/api/health' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, hostExe: fs.existsSync(HOST_EXE), root: ROOT });
+      const hasExe = fs.existsSync(HOST_EXE);
+      return sendJson(res, 200, { ok: true, hostExe: hasExe, engine: hasExe ? 'csharp' : 'js-fallback', root: ROOT });
     }
 
     // ==================== LIVE RITHMIC / SIMULATOR ROUTES ====================
@@ -2553,15 +2741,16 @@ const nt8BridgeServer = net.createServer(socket => {
 });
 
 nt8BridgeServer.on('error', err => {
-  console.error(`[NT8Bridge] TCP error on ${HOST}:${NT8_BRIDGE_PORT}:`, err.message);
+  console.warn(`[NT8Bridge] TCP unavailable on 127.0.0.1:${NT8_BRIDGE_PORT}:`, err.message);
 });
 
-nt8BridgeServer.listen(NT8_BRIDGE_PORT, HOST, () => {
+nt8BridgeServer.listen(NT8_BRIDGE_PORT, '127.0.0.1', () => {
   liveState.bridgeListening = true;
-  console.log(`NinjaTrader 8 Live Bridge listening on ${HOST}:${NT8_BRIDGE_PORT}`);
+  console.log(`NinjaTrader 8 Live Bridge listening on 127.0.0.1:${NT8_BRIDGE_PORT}`);
 });
 
 server.listen(DEFAULT_PORT, HOST, () => {
-  console.log(`OrderFlow Brain Studio running at http://${HOST}:${DEFAULT_PORT}`);
-  try { ensureBrainWorker(); } catch {}
+  const mode = fs.existsSync(HOST_EXE) ? 'C# NT8 Host' : 'Pure-JS OrderFlow Engine';
+  console.log(`OrderFlow Brain Studio running at http://${HOST}:${DEFAULT_PORT} (${mode})`);
+  try { if (fs.existsSync(HOST_EXE)) ensureBrainWorker(); } catch {}
 });

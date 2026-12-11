@@ -12,6 +12,12 @@ class BrainFootprintChart {
 
     this.session = null;
     this.dom = null;
+    this._lastValidDom = null;
+    this._domHistorySessionDate = null;
+    this.domHistory = new Map();  // stable barKey (barIndex) -> { bids, asks } for historical L2 columns
+    this.domLiveSlices = [];      // sub-bar live L2 time slices for the forming bar
+    this._lastDomSliceMs = 0;
+    this._hmLutCache = new Map(); // paletteKey -> Uint8ClampedArray(256 * 4)
     this.barToLocal = new Map();
     this.eventsByLocal = new Map();
     this.stopCache = { index: -1, ptr: 0, map: new Map() };
@@ -44,23 +50,65 @@ class BrainFootprintChart {
     this.touchState = null;
     this._lastTapTime = 0;
 
-    // Layer visibility toggles
+    // Layer visibility toggles (coarse + granular per-signal & per-plot controls)
     this.layers = {
+      // Footprint, Tape & Depth
       footprint: true,
+      fpHeatmap: false,
       imbalance: true,
-      zones: true,
-      profiles: true,
-      hvn: true,
-      pocs: true,
-      stopProfile: true,
+      tapeGlow: true,
+      phaseMarkers: true,
       dom: true,
+      liveDepthShading: true,
+      // Zones & HVN
+      zones: true,
+      stackZones: true,
+      effortZones: true,
+      absorptionZones: true,
+      retest50Zones: true,
+      hvn: true,
+      hvnBands: true,
+      hvnHistograms: true,
+      // Profiles, Levels & Curves
+      profiles: true,
+      volumeProfile: true,
+      deltaProfile: true,
+      pocs: true,
+      virginPocs: true,
+      devPoc: true,
+      devValueArea: true,
+      sessionVwap: true,
+      ema: true,
+      stopProfile: true,
+      // Signals & Markers
       markers: true,
       agreements: true,
-      ema: true,
+      agreementStars: true,
+      deferredSignals: true,
+      tradeBrackets: true,
+      bosChoch: true,
+      zoneReactions: true,
+      stopRuns: true,
+      retest50Signals: true,
+      sweeps: true,
+      aggSweeps: false,
+      earlyAbsorption: true,
+      heavyAbsorption: true,
+      effortSignals: true,
+      effortCvdDots: false,
+      analyticalArrows: true,
+      icebergs: true,
+      heatmapWalls: true,
+      zoneMilestones: true,
+      deepEffortEvents: true,
+      cvdPriceDots: true,
+      customSignals: true,
+      // Panels, HUD & Drawings
+      deltaFooter: true,
       strip: true,
       cvdPanel: true,
       hud: true,
-      customSignals: true
+      drawings: true
     };
     this.customSignalDefs = [];
     this.customSignalMatches = {};
@@ -91,6 +139,14 @@ class BrainFootprintChart {
       showDomChanges: false,
       renderBehindCandles: true,
       heatmapRangeTicks: 220,
+      fpHeatmapPalette: 'bookmap',
+      fpHeatmapOpacity: 0.85,
+      hmScaleMode: 'auto',      // 'auto' | 'fixed'
+      hmUpperCutoff: 45,        // NQ fixed contract cap when hmScaleMode === 'fixed'
+      hmUpperPct: 96,           // Adaptive upper percentile when hmScaleMode === 'auto'
+      hmLowerCutoffPct: 22,     // Lower cutoff noise floor (% of upper cutoff -> 100% transparent)
+      hmContrast: 1.35,         // Gamma / contrast exponent (0.5 .. 2.5)
+      hmTickGroup: 0,           // 0 = Auto (Flowsurface-style), or 1 / 2 / 4 NQ ticks
       domMaxWidthPx: 100,
       performanceMode: false,
       hideGraphicsDuringPlayback: false,
@@ -130,17 +186,62 @@ class BrainFootprintChart {
       patternMinDelta: 15
     };
 
+    this.theme = {
+      id: 'voltrex-aurora',
+      bg: '#090e22',
+      bgGradTop: '#0d1430',
+      bgGradBot: '#070b1a',
+      bgGlow1: 'rgba(67, 97, 238, 0.22)',
+      bgGlow2: 'rgba(192, 72, 224, 0.17)',
+      panelBg: '#0f1631',
+      gridH: 'rgba(148, 163, 224, 0.065)',
+      gridV: 'rgba(148, 163, 224, 0.045)',
+      axisBorder: 'rgba(255, 255, 255, 0.08)',
+      axisText: '#8f9bbf',
+      bull: '#10b981',
+      bullTop: '#4ade80',
+      bullBot: '#059669',
+      bullRgb: '16, 185, 129',
+      bullGlow: 'rgba(16, 185, 129, 0.30)',
+      bear: '#f43f5e',
+      bearTop: '#fb7185',
+      bearBot: '#e11d48',
+      bearRgb: '244, 63, 94',
+      bearGlow: 'rgba(244, 63, 94, 0.30)',
+      wickBull: 'rgba(52, 211, 153, 0.72)',
+      wickBear: 'rgba(251, 113, 133, 0.72)',
+      candleGlow: true,
+      roundedCandles: true,
+      accent: '#7c6cff',
+      footerBg: 'rgba(12, 17, 38, 0.85)',
+      stripBg: 'rgba(11, 16, 36, 0.82)',
+      cvdBg: 'rgba(9, 13, 30, 0.86)',
+      domBg: 'rgba(10, 15, 34, 0.82)',
+      crosshair: 'rgba(226, 232, 255, 0.36)',
+      tagBg: '#ffffff',
+      tagText: '#0b0f1e',
+      axisPillBg: '#ffffff',
+      axisPillText: '#0b0f1e',
+      tooltipBg: 'rgba(15, 21, 46, 0.92)',
+      tooltipBorder: 'rgba(255, 255, 255, 0.14)',
+      fontMono: "'JetBrains Mono', 'Cascadia Mono', Consolas, monospace",
+      fontSans: "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif"
+    };
+
     this.colors = {
       StackBull: '#18bcbb',
       StackBear: '#f38b4a',
       effort: '#b088f3',
       absorption: '#f3a762',
       retest: '#6c9fff',
-      bull: '#26c6a0',
-      bear: '#ef5350',
+      bull: this.theme.bull,
+      bear: this.theme.bear,
       poc: '#ffd166',
       vwap: '#64b5f6'
     };
+
+    this.priceAlerts = [];
+    this.replayCutMode = false;
 
     this.markerShapes = {
       Bos: '▲', Choch: '◆', Sweep: '⚡', ZoneReaction: '◇',
@@ -164,6 +265,10 @@ class BrainFootprintChart {
     this._raf = null;
     this._layout = null;
     this._cvdCache = null;
+    this.drawings = window.ChartDrawingEngine ? new window.ChartDrawingEngine(this, {
+      onStateChange: st => this.cb.onDrawingStateChange?.(st),
+      onEditText: (drawing, pos) => this.cb.onEditDrawingText?.(drawing, pos)
+    }) : null;
     this._bindEvents();
   }
 
@@ -171,6 +276,13 @@ class BrainFootprintChart {
   fmtShortTime(ms) { return ms ? this.shortTimeFmt.format(new Date(ms)) : '--:--'; }
 
   setSession(session, opts = {}) {
+    const nextDate = session?.date || null;
+    if (this._domHistorySessionDate && nextDate && nextDate !== this._domHistorySessionDate) {
+      this.domHistory.clear();
+      this.domLiveSlices = [];
+      this._lastValidDom = null;
+    }
+    if (nextDate) this._domHistorySessionDate = nextDate;
     this.session = session;
     this.barToLocal = new Map((session?.frames || []).map((f, i) => [f.barIndex, i]));
     this.eventsByLocal = new Map();
@@ -193,6 +305,7 @@ class BrainFootprintChart {
       this.rightEdgeIndex = this.replayIndex + this.rightMarginBars;
       this.autoY = true;
     }
+    this.drawings?.setSession(session);
     this.requestDraw();
   }
 
@@ -253,6 +366,9 @@ class BrainFootprintChart {
       frames.push(formingFrame);
       this.barToLocal.set(formingFrame.barIndex, frames.length - 1);
     }
+    if (this._lastValidDom) {
+      this._recordDomForFrame(formingFrame, this._lastValidDom, false);
+    }
     if (wasAtEnd) {
       this.replayIndex = frames.length - 1;
       this.rightEdgeIndex = this.replayIndex + margin;
@@ -296,11 +412,17 @@ class BrainFootprintChart {
       const idx = frames.length;
       frames.push(cf);
       this.barToLocal.set(cf.barIndex, idx);
+      if (this._lastValidDom) {
+        this._recordDomForFrame(cf, this._lastValidDom, false);
+      }
     }
     if (formingFrame) {
       const idx = frames.length;
       frames.push(formingFrame);
       this.barToLocal.set(formingFrame.barIndex, idx);
+      if (this._lastValidDom) {
+        this._recordDomForFrame(formingFrame, this._lastValidDom, false);
+      }
     }
     if (wasAtEnd && frames.length) {
       this.replayIndex = frames.length - 1;
@@ -313,23 +435,225 @@ class BrainFootprintChart {
 
   setChartStyle(style) {
     this.chartStyle = style;
-    if (style === 'footprint' && this.barWidth < 46) this.barWidth = 56;
+    const isFpMode = style === 'footprint' || style === 'delta' || style === 'volume' || style === 'clusters';
+    if (isFpMode && this.barWidth < 46) this.barWidth = 56;
     if (style === 'candles' && this.barWidth > 30) this.barWidth = 14;
     this.requestDraw();
   }
 
+  _parseHexRgb(hex, fallback = [16, 185, 129]) {
+    if (typeof hex !== 'string') return fallback;
+    const m = hex.trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (!m) return fallback;
+    let h = m[1];
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+
+  _shadeHex(hex, amount) {
+    const [r, g, b] = this._parseHexRgb(hex);
+    const mix = c => amount >= 0
+      ? Math.round(c + (255 - c) * amount)
+      : Math.round(c * (1 + amount));
+    const clampByte = v => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0');
+    return '#' + clampByte(mix(r)) + clampByte(mix(g)) + clampByte(mix(b));
+  }
+
+  _deriveBullBearPalette(bullHex, bearHex) {
+    const bHex = this._normHex(bullHex, '#10b981');
+    const sHex = this._normHex(bearHex, '#f43f5e');
+    const [br, bg, bb] = this._parseHexRgb(bHex, [16, 185, 129]);
+    const [sr, sg, sb] = this._parseHexRgb(sHex, [244, 63, 94]);
+    return {
+      bull: bHex,
+      bullTop: this._shadeHex(bHex, 0.28),
+      bullBot: this._shadeHex(bHex, -0.14),
+      bullRgb: `${br}, ${bg}, ${bb}`,
+      bullGlow: `rgba(${br}, ${bg}, ${bb}, 0.30)`,
+      wickBull: `rgba(${br}, ${bg}, ${bb}, 0.74)`,
+      bear: sHex,
+      bearTop: this._shadeHex(sHex, 0.24),
+      bearBot: this._shadeHex(sHex, -0.14),
+      bearRgb: `${sr}, ${sg}, ${sb}`,
+      bearGlow: `rgba(${sr}, ${sg}, ${sb}, 0.30)`,
+      wickBear: `rgba(${sr}, ${sg}, ${sb}, 0.74)`
+    };
+  }
+
+  setTheme(palette) {
+    if (!palette) return;
+    const derived = this._deriveBullBearPalette(
+      palette.bull || this.theme.bull,
+      palette.bear || this.theme.bear
+    );
+    this.theme = {
+      ...this.theme,
+      bgGradTop: null,
+      bgGradBot: null,
+      bgGlow1: null,
+      bgGlow2: null,
+      candleGlow: false,
+      roundedCandles: true,
+      axisPillBg: null,
+      axisPillText: null,
+      tagText: '#ffffff',
+      tooltipBorder: null,
+      ...derived,
+      ...palette,
+      bullRgb: palette.bullRgb || derived.bullRgb,
+      bearRgb: palette.bearRgb || derived.bearRgb,
+      bullGlow: palette.bullGlow || derived.bullGlow,
+      bearGlow: palette.bearGlow || derived.bearGlow,
+      wickBull: palette.wickBull || derived.wickBull,
+      wickBear: palette.wickBear || derived.wickBear
+    };
+    this.colors.bull = this.theme.bull;
+    this.colors.bear = this.theme.bear;
+    if (!this._customCvdBrush) {
+      this.cvdVisualOpts.bullColor = this.theme.bull;
+      this.cvdVisualOpts.bearColor = this.theme.bear;
+    }
+    this.requestDraw();
+  }
+
+  setBullBearColors(bullHex, bearHex) {
+    const derived = this._deriveBullBearPalette(bullHex, bearHex);
+    this.theme = { ...this.theme, ...derived };
+    this.colors.bull = derived.bull;
+    this.colors.bear = derived.bear;
+    if (!this._customCvdBrush) {
+      this.cvdVisualOpts.bullColor = derived.bull;
+      this.cvdVisualOpts.bearColor = derived.bear;
+    }
+    this.requestDraw();
+  }
+
+  setPriceAlerts(alerts) {
+    this.priceAlerts = Array.isArray(alerts) ? alerts : [];
+    this.requestDraw();
+  }
+
+  setReplayCutMode(enabled) {
+    this.replayCutMode = Boolean(enabled);
+    if (this.canvas) this.canvas.style.cursor = this.replayCutMode ? 'col-resize' : 'crosshair';
+    this.requestDraw();
+  }
+
+  exportSnapshotDataUrl(meta = {}) {
+    this.draw();
+    const src = this.canvas;
+    const out = document.createElement('canvas');
+    const padFooter = 28 * (window.devicePixelRatio || 1);
+    out.width = src.width;
+    out.height = src.height + padFooter;
+    const octx = out.getContext('2d');
+    octx.fillStyle = this.theme.bg || '#131722';
+    octx.fillRect(0, 0, out.width, out.height);
+    octx.drawImage(src, 0, 0);
+    const dpr = window.devicePixelRatio || 1;
+    octx.scale(dpr, dpr);
+    const wCss = src.width / dpr;
+    const hCss = src.height / dpr;
+    octx.fillStyle = this.theme.panelBg || '#161a25';
+    octx.fillRect(0, hCss, wCss, 28);
+    octx.strokeStyle = this.theme.axisBorder || '#2a2e39';
+    octx.beginPath();
+    octx.moveTo(0, hCss + 0.5);
+    octx.lineTo(wCss, hCss + 0.5);
+    octx.stroke();
+    octx.fillStyle = this.theme.axisText || '#787b86';
+    octx.font = `600 11px ${this.theme.fontSans}`;
+    octx.textBaseline = 'middle';
+    octx.textAlign = 'left';
+    const leftText = meta.left || `OrderFlow Studio · ${meta.instrument || 'NQ 40R Volumetric'}`;
+    octx.fillText(leftText, 12, hCss + 14);
+    octx.font = `500 10.5px ${this.theme.fontMono}`;
+    octx.textAlign = 'right';
+    const rightText = meta.right || new Date().toLocaleString();
+    octx.fillText(rightText, wCss - 12, hCss + 14);
+    return out.toDataURL('image/png');
+  }
+
   setLayer(name, enabled) {
-    this.layers[name] = Boolean(enabled);
+    const val = Boolean(enabled);
+    this.layers[name] = val;
+
+    // Cascade legacy master group toggles to granular sub-layers
+    const groupChildren = {
+      zones: ['stackZones', 'effortZones', 'absorptionZones', 'retest50Zones'],
+      hvn: ['hvnBands', 'hvnHistograms'],
+      profiles: ['volumeProfile', 'deltaProfile'],
+      pocs: ['virginPocs', 'devPoc', 'devValueArea', 'sessionVwap'],
+      agreements: ['agreementStars', 'deferredSignals', 'tradeBrackets'],
+      markers: [
+        'bosChoch', 'zoneReactions', 'stopRuns', 'retest50Signals', 'sweeps',
+        'earlyAbsorption', 'heavyAbsorption', 'effortSignals', 'analyticalArrows',
+        'icebergs', 'heatmapWalls', 'zoneMilestones', 'deepEffortEvents'
+      ]
+    };
+    if (groupChildren[name]) {
+      for (const ch of groupChildren[name]) this.layers[ch] = val;
+    }
+
+    // Keep parent flag enabled when turning on any child layer
+    for (const [parent, children] of Object.entries(groupChildren)) {
+      if (children.includes(name)) {
+        if (val) this.layers[parent] = true;
+        else this.layers[parent] = children.some(ch => this.layers[ch]);
+      }
+    }
+
+    if (name === 'cvdPriceDots') {
+      this.cvdVisualOpts.showPriceDots = val;
+    }
+
     this.requestDraw();
   }
 
   setVisualOpt(key, value) {
     this.visualOpts[key] = value;
+    const boolVal = Boolean(value);
+    const optToLayers = {
+      showTapeGlow: ['tapeGlow'],
+      enableTapeSpeed: ['tapeGlow'],
+      showPhaseMarkers: ['phaseMarkers'],
+      showSessionContext: ['phaseMarkers'],
+      showLiveDepthShading: ['liveDepthShading'],
+      showHvnBands: ['hvnBands'],
+      showHvnHistograms: ['hvnHistograms'],
+      useAtasHvn: ['hvnBands', 'hvnHistograms'],
+      showDeltaProfile: ['deltaProfile'],
+      showDevelopingPoc: ['devPoc'],
+      showStackedImbalance: ['stackZones'],
+      showEffortZones: ['effortZones'],
+      showPersistentZones: ['absorptionZones', 'earlyAbsorption'],
+      enableAuto50Retest: ['retest50Zones', 'retest50Signals'],
+      showAgreementBracket: ['tradeBrackets'],
+      showChochBosPills: ['bosChoch'],
+      enableZoneReactions: ['zoneReactions'],
+      showStopRuns: ['stopRuns'],
+      showSweepIcons: ['sweeps'],
+      showAggSweepChevrons: ['aggSweeps'],
+      showAbsorptionBubbles: ['heavyAbsorption'],
+      useAtasHeavyAbsorption: ['heavyAbsorption'],
+      showEffortSignals: ['effortSignals'],
+      deepEffortShowCvdDots: ['effortCvdDots'],
+      useDeepEfforts: ['effortZones', 'effortSignals', 'ema'],
+      showIcebergs: ['icebergs'],
+      showHeatmapEvents: ['heatmapWalls'],
+      showStackedMilestones: ['zoneMilestones']
+    };
+    if (optToLayers[key]) {
+      for (const lk of optToLayers[key]) {
+        this.layers[lk] = boolVal;
+      }
+    }
     this.requestDraw();
   }
 
   setCvdVisualOpt(key, value) {
     this.cvdVisualOpts[key] = value;
+    if (key === 'showPriceDots') this.layers.cvdPriceDots = Boolean(value);
     this.requestDraw();
   }
 
@@ -345,6 +669,7 @@ class BrainFootprintChart {
     const boolVal = (k, def) => (has(k) ? String(settings[k]).toLowerCase() === 'true' : def);
     this.cvdVisualOpts.showZeroLine = boolVal('ShowZeroLine', this.cvdVisualOpts.showZeroLine);
     this.cvdVisualOpts.showPriceDots = boolVal('ShowPriceDots', this.cvdVisualOpts.showPriceDots);
+    this.layers.cvdPriceDots = this.cvdVisualOpts.showPriceDots;
     this.cvdVisualOpts.showLabels = boolVal('ShowLabels', this.cvdVisualOpts.showLabels);
     this.cvdVisualOpts.showAutoPatterns = boolVal('ShowAutoPatterns', this.cvdVisualOpts.showAutoPatterns);
     if (has('PatternWickRatio')) this.cvdVisualOpts.patternWickRatio = Math.max(1.0, Number(settings.PatternWickRatio) || 2.0);
@@ -427,11 +752,102 @@ class BrainFootprintChart {
     this.visualOpts.useAtasHeavyAbsorption = boolVal('UseAtasHeavyAbsorption', this.visualOpts.useAtasHeavyAbsorption);
     this.visualOpts.useDeepEfforts = boolVal('UseDeepEfforts', this.visualOpts.useDeepEfforts);
     this.visualOpts.enableTapeSpeed = boolVal('EnableTapeSpeed', this.visualOpts.enableTapeSpeed);
+
+    // Sync granular layer flags from active settings
+    this.layers.tapeGlow = this.visualOpts.enableTapeSpeed && this.visualOpts.showTapeGlow;
+    this.layers.phaseMarkers = this.visualOpts.showSessionContext && this.visualOpts.showPhaseMarkers;
+    this.layers.liveDepthShading = this.visualOpts.showLiveDepthShading;
+    this.layers.hvnBands = this.layers.hvn && this.visualOpts.useAtasHvn && this.visualOpts.showHvnBands;
+    this.layers.hvnHistograms = this.layers.hvn && this.visualOpts.useAtasHvn && this.visualOpts.showHvnHistograms;
+    this.layers.volumeProfile = this.layers.profiles;
+    this.layers.deltaProfile = this.layers.profiles && this.visualOpts.showDeltaProfile;
+    this.layers.virginPocs = this.layers.pocs;
+    this.layers.devPoc = this.layers.pocs && this.visualOpts.showDevelopingPoc;
+    this.layers.devValueArea = this.layers.pocs;
+    this.layers.sessionVwap = this.layers.pocs;
+    this.layers.stackZones = this.layers.zones && this.visualOpts.showStackedImbalance;
+    this.layers.effortZones = this.layers.zones && this.visualOpts.useDeepEfforts && this.visualOpts.showEffortZones;
+    this.layers.absorptionZones = this.layers.zones && this.visualOpts.showPersistentZones;
+    this.layers.retest50Zones = this.layers.zones && this.visualOpts.enableAuto50Retest;
+    this.layers.agreementStars = this.layers.agreements;
+    this.layers.deferredSignals = this.layers.agreements;
+    this.layers.tradeBrackets = this.layers.agreements && this.visualOpts.showAgreementBracket;
+    this.layers.bosChoch = this.visualOpts.showChochBosPills;
+    this.layers.zoneReactions = this.visualOpts.enableZoneReactions;
+    this.layers.stopRuns = this.visualOpts.showStopRuns;
+    this.layers.retest50Signals = this.visualOpts.enableAuto50Retest;
+    this.layers.sweeps = this.visualOpts.showSweepIcons;
+    this.layers.aggSweeps = this.visualOpts.showAggSweepChevrons;
+    this.layers.earlyAbsorption = this.visualOpts.showPersistentZones;
+    this.layers.heavyAbsorption = this.visualOpts.useAtasHeavyAbsorption && this.visualOpts.showAbsorptionBubbles;
+    this.layers.effortSignals = this.visualOpts.useDeepEfforts && this.visualOpts.showEffortSignals;
+    this.layers.effortCvdDots = this.visualOpts.deepEffortShowCvdDots;
+    this.layers.icebergs = this.visualOpts.showIcebergs;
+    this.layers.heatmapWalls = this.visualOpts.showHeatmapEvents;
+    this.layers.zoneMilestones = this.visualOpts.showStackedMilestones;
     this.requestDraw();
+  }
+
+  _domBarKey(frame) {
+    if (!frame) return null;
+    if (frame.barIndex != null) return `b:${frame.barIndex}`;
+    const ts = frame.bar?.[0];
+    return ts != null ? `t:${ts}` : null;
+  }
+
+  _recordDomForFrame(frame, snap, overwrite = true) {
+    const key = this._domBarKey(frame);
+    if (!key || !snap) return key;
+    if (!overwrite && this.domHistory.has(key)) return key;
+    this.domHistory.set(key, snap);
+    if (this.domHistory.size > 600) {
+      const firstKey = this.domHistory.keys().next().value;
+      this.domHistory.delete(firstKey);
+    }
+    return key;
   }
 
   setDom(dom) {
     this.dom = dom || null;
+    if (dom && ((dom.bids?.length || 0) + (dom.asks?.length || 0) > 0)) {
+      const bids = Array.isArray(dom.bids) ? dom.bids : [];
+      const asks = Array.isArray(dom.asks) ? dom.asks : [];
+      const snap = { bids, asks };
+      const prevValid = this._lastValidDom;
+      this._lastValidDom = snap;
+
+      const frames = this.session?.frames;
+      if (frames && frames.length) {
+        const lastIdx = frames.length - 1;
+        const lastFrame = frames[lastIdx];
+        const barKey = this._recordDomForFrame(lastFrame, snap, true);
+
+        // Backfill any fast 40-Range bars that opened & closed between DOM packets
+        if (prevValid && this.domHistory.size > 1) {
+          for (let j = lastIdx - 1; j >= Math.max(0, lastIdx - 25); j--) {
+            const fk = this._domBarKey(frames[j]);
+            if (!fk) continue;
+            if (this.domHistory.has(fk)) break;
+            this._recordDomForFrame(frames[j], prevValid, false);
+          }
+        }
+
+        // Record high-resolution sub-bar time slices (~350ms cadence) keyed by stable barIndex
+        if (barKey) {
+          const now = Date.now();
+          if (this.domLiveSlices.length && this.domLiveSlices[0].barKey !== barKey) {
+            this.domLiveSlices = [];
+          }
+          if (now - this._lastDomSliceMs >= 350 || !this.domLiveSlices.length) {
+            this._lastDomSliceMs = now;
+            this.domLiveSlices.push({ t: now, barKey, bids, asks });
+            if (this.domLiveSlices.length > 90) this.domLiveSlices.shift();
+          } else {
+            this.domLiveSlices[this.domLiveSlices.length - 1] = { t: now, barKey, bids, asks };
+          }
+        }
+      }
+    }
     this.requestDraw();
   }
 
@@ -484,11 +900,48 @@ class BrainFootprintChart {
     const c = this.canvas;
     window.addEventListener('resize', () => this.requestDraw());
 
+    c.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (!this._layout || !this.session?.frames?.length) return;
+      const rect = c.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const { plotLeft, plotRight, plotTop, plotBottom, plotH } = this._layout;
+      const inMainPlot = mx >= plotLeft && mx <= plotRight && my >= plotTop && my <= plotBottom;
+      const ySpan = Math.max(0.5, this.yMax - this.yMin);
+      const rawPrice = this.yMax - ((my - plotTop) / Math.max(1, plotH)) * ySpan;
+      const price = Math.round(rawPrice * 4) / 4; // Snap to NQ 0.25 tick
+      const frames = this.session.frames;
+      const idx = Math.max(0, Math.min(frames.length - 1, Math.round(this.rightEdgeIndex - (plotRight - mx) / Math.max(1, this.barWidth))));
+      this.cb.onContextMenu?.({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        mx, my,
+        price,
+        localIdx: idx,
+        frame: frames[idx],
+        inMainPlot
+      });
+    });
+
     c.addEventListener('mousedown', e => {
+      if (e.button === 2) return; // Handled by contextmenu
       if (!this._layout) return;
       const rect = c.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
+      if (this.replayCutMode && this.session?.frames?.length) {
+        const { plotLeft, plotRight, plotTop, plotBottom } = this._layout;
+        if (mx >= plotLeft && mx <= plotRight && my >= plotTop && my <= plotBottom) {
+          const frames = this.session.frames;
+          const idx = Math.max(0, Math.min(frames.length - 1, Math.round(this.rightEdgeIndex - (plotRight - mx) / Math.max(1, this.barWidth))));
+          this.replayCutMode = false;
+          c.style.cursor = 'crosshair';
+          this.setReplayIndex(idx, true);
+          this.cb.onReplayCut?.(idx, frames[idx]);
+          return;
+        }
+      }
       const hdrBtn = this._hitHdrBtn(mx, my);
       if (hdrBtn) {
         if (hdrBtn.action === 'settings') this.cb.onOpenIndicatorSettings?.(hdrBtn.target);
@@ -506,6 +959,9 @@ class BrainFootprintChart {
         this.dragMode = 'resizeStrip';
         this.dragStart = { y: my, h: this.stripPanelH, totalH: rect.height };
         c.style.cursor = 'ns-resize';
+        return;
+      }
+      if (this.drawings?.handleMouseDown(mx, my, e)) {
         return;
       }
       const inCvd = this._layout.cvdH > 0 && my >= this._layout.cvdTop && my <= this._layout.cvdTop + this._layout.cvdH;
@@ -594,20 +1050,35 @@ class BrainFootprintChart {
         return;
       }
 
+      const drMove = this.drawings?.handleMouseMove(mx, my, e);
+      if (drMove?.handled) {
+        this.hoverX = mx;
+        this.hoverY = my;
+        if (drMove.cursor) c.style.cursor = drMove.cursor;
+        this._updateHoverBar();
+        return;
+      }
+
       if (mx >= 0 && mx <= rect.width && my >= 0 && my <= rect.height) {
         this.hoverX = mx;
         this.hoverY = my;
         const split = this._hitSplitter(my);
         this.hoverSplitter = split;
-        if (this._hitHdrBtn(mx, my)) c.style.cursor = 'pointer';
+        if (this.replayCutMode) c.style.cursor = 'col-resize';
+        else if (this._hitHdrBtn(mx, my)) c.style.cursor = 'pointer';
         else if (split || (this._layout && mx >= (this._layout.priceAxisLeft ?? this._layout.plotRight))) c.style.cursor = 'ns-resize';
+        else if (drMove?.cursor) c.style.cursor = drMove.cursor;
         else c.style.cursor = 'crosshair';
         this._updateHoverBar();
         this.requestDraw();
       }
     });
 
-    window.addEventListener('mouseup', () => {
+    window.addEventListener('mouseup', e => {
+      if (this.drawings) {
+        const rect = c.getBoundingClientRect();
+        this.drawings.handleMouseUp(e.clientX - rect.left, e.clientY - rect.top);
+      }
       if (this.dragMode) {
         this.dragMode = null;
         c.style.cursor = 'crosshair';
@@ -667,6 +1138,9 @@ class BrainFootprintChart {
           return;
         }
         const { plotLeft, plotRight, plotTop, plotBottom } = this._layout;
+        if (this.drawings?.handleDoubleClick(mx, my)) {
+          return;
+        }
         const frames = this.session?.frames || [];
         if (frames.length && mx >= plotLeft && mx <= plotRight && my >= plotTop && my <= plotBottom) {
           const pitch = Math.max(1, this.barWidth || 18);
@@ -682,6 +1156,7 @@ class BrainFootprintChart {
     });
 
     c.addEventListener('click', e => {
+      if (this.drawings?.consumeSuppressClick()) return;
       if (this.hoverLocalIdx != null && this.session?.frames?.[this.hoverLocalIdx]) {
         this.cb.onBarClick?.(this.hoverLocalIdx, this.session.frames[this.hoverLocalIdx]);
       }
@@ -908,13 +1383,37 @@ class BrainFootprintChart {
       c.height = Math.round(H * dpr);
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#0c1118';
-    ctx.fillRect(0, 0, W, H);
+    if (this.theme.bgGradTop && this.theme.bgGradBot) {
+      const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+      bgGrad.addColorStop(0, this.theme.bgGradTop);
+      bgGrad.addColorStop(0.55, this.theme.bg || this.theme.bgGradBot);
+      bgGrad.addColorStop(1, this.theme.bgGradBot);
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      if (this.theme.bgGlow1) {
+        const g1 = ctx.createRadialGradient(W * 0.14, H * 0.12, 0, W * 0.14, H * 0.12, Math.max(W, H) * 0.52);
+        g1.addColorStop(0, this.theme.bgGlow1);
+        g1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g1;
+        ctx.fillRect(0, 0, W, H);
+      }
+      if (this.theme.bgGlow2) {
+        const g2 = ctx.createRadialGradient(W * 0.88, H * 0.16, 0, W * 0.88, H * 0.16, Math.max(W, H) * 0.48);
+        g2.addColorStop(0, this.theme.bgGlow2);
+        g2.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g2;
+        ctx.fillRect(0, 0, W, H);
+      }
+    } else {
+      ctx.fillStyle = this.theme.bg || '#131722';
+      ctx.fillRect(0, 0, W, H);
+    }
 
     const frames = this.session?.frames;
     if (!frames || !frames.length) {
-      ctx.fillStyle = '#6f849c';
-      ctx.font = '14px Segoe UI, sans-serif';
+      ctx.fillStyle = this.theme.axisText || '#787b86';
+      ctx.font = `500 13px ${this.theme.fontSans}`;
       ctx.textAlign = 'center';
       ctx.fillText('Select or import a session to begin.', W / 2, H / 2);
       return;
@@ -926,7 +1425,7 @@ class BrainFootprintChart {
     const timeAxisH = 22;
     const cvdH = this.layers.cvdPanel ? Math.max(70, Math.min(Math.round(H * 0.48), this.cvdPanelH || 150)) : 0;
     const stripH = this.layers.strip ? Math.max(44, Math.min(150, this.stripPanelH || 68)) : 0;
-    const footerH = this.barWidth >= 34 ? 28 : 0; // Delta/Vol footer row under footprint bars
+    const footerH = (this.layers.deltaFooter !== false && this.barWidth >= 34) ? 28 : 0; // Delta/Vol footer row under footprint bars
     const plotLeft = 6;
     const plotRight = W - priceAxisW - domW;
     const priceAxisLeft = W - priceAxisW;
@@ -952,7 +1451,7 @@ class BrainFootprintChart {
         if (b[2] > hi) hi = b[2];
       }
       if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 100; }
-      const pad = Math.max(2, (hi - lo) * 0.09);
+      const pad = Math.max(2, (hi - lo) * 0.12);
       this.yMin = lo - pad;
       this.yMax = hi + pad;
     }
@@ -965,10 +1464,21 @@ class BrainFootprintChart {
     const inRange = p => p >= yMin && p <= yMax;
 
     this._layout = { W, H, plotLeft, plotRight, priceAxisLeft, domW, plotW, plotTop, plotBottom, plotH, timeAxisH, stripH, stripTop, footerH, cvdH, cvdTop, firstIdx, lastIdx, hdrBtns: [] };
-    const cvdState = this.layers.cvdPanel ? this._computeCvdDivergence(frames) : null;
+    const cvdState = (this.layers.cvdPanel || this.layers.cvdPriceDots) ? this._computeCvdDivergence(frames) : null;
 
     // 1. Background Grid & Right Price Axis
     this._drawGridAndAxes(ctx, W, H, plotLeft, plotRight, priceAxisLeft, plotTop, plotBottom, timeAxisH, yMin, yMax, yOf, xOf, firstIdx, lastIdx, frames);
+
+    const activeFrame = frames[activeIdx];
+    const pxPerTickMain = Math.abs(yOf(0) - yOf(0.25));
+
+    // 1b. Live Level 2 DOM Liquidity Heatmap (Bookmap-style Historical Trail + Live Resting Projection)
+    if (hasDom && this.layers.liveDepthShading && activeFrame) {
+      this._drawLiveL2Heatmap(
+        ctx, frames, firstIdx, lastIdx, activeIdx,
+        xOf, yOf, inRange, plotLeft, plotRight, priceAxisLeft, plotTop, plotBottom, pxPerTickMain
+      );
+    }
 
     // Clip to main price plot area
     ctx.save();
@@ -976,47 +1486,69 @@ class BrainFootprintChart {
     ctx.rect(plotLeft, plotTop, plotW, plotH);
     ctx.clip();
 
-    const activeFrame = frames[activeIdx];
     const hideHeavy = Boolean(this.visualOpts.hideGraphicsDuringPlayback && this.isPlaying);
-    const showFootprint = this.layers.footprint && (
-      this.chartStyle === 'footprint' || (this.chartStyle === 'auto' && this.barWidth >= 38)
-    );
+    const fpMode = (this.chartStyle === 'delta' || this.chartStyle === 'volume' || this.chartStyle === 'clusters' || this.chartStyle === 'footprint')
+      ? this.chartStyle
+      : (this.chartStyle === 'auto' && this.barWidth >= 38 ? 'footprint' : null);
+    const showFootprint = Boolean(this.layers.footprint && fpMode);
 
-    // 2. Session Phase Vertical Dividers & NT8 Radial Fast-Tape Glow Halos
+    // 2. Session Phase Vertical Dividers & Multi-Color Speed of Tape Drive Plumes
     for (let i = firstIdx; i <= lastIdx; i++) {
       const f = frames[i];
       const cx = xOf(i);
-      if (this.visualOpts.enableTapeSpeed && this.visualOpts.showTapeGlow && f.tapeFast && !hideHeavy) {
+      if (this.layers.tapeGlow && f.tapeFast && !hideHeavy) {
         const y1 = yOf(Math.min(f.bar[2], yMax));
         const y2 = yOf(Math.max(f.bar[3], yMin));
-        const centerX = Math.min(plotRight - 2, cx + this.barWidth * 0.38);
+        const spanH = Math.max(8, y2 - y1);
+        const centerX = Math.min(plotRight - 2, cx + this.barWidth * 0.42);
         const centerY = (y1 + y2) * 0.5;
-        const radiusX = Math.min(10, Math.max(2.5, this.barWidth * 0.23));
-        const radiusY = Math.max(4, (y2 - y1) * 0.65 + 4);
+        const radiusX = Math.min(9.5, Math.max(2.5, this.barWidth * 0.22));
+        const radiusY = Math.max(5, spanH * 0.62 + 4);
         const extra = Math.max(0, (f.tapeRatio || 1.8) / 1.8 - 1);
-        const strength = 0.38 + (0.62 * extra) / (1 + extra);
+        const strength = 0.42 + (0.58 * extra) / (1 + extra);
+        const drive = this._classifyTapeDrive(f);
 
         if (this.visualOpts.performanceMode) {
-          ctx.fillStyle = `rgba(255, 184, 62, ${(strength * 0.26).toFixed(2)})`;
-          ctx.fillRect(centerX - radiusX, y1 - 2, radiusX * 2, Math.max(6, y2 - y1 + 4));
+          ctx.fillStyle = `rgba(${drive.rgb}, ${(strength * 0.24).toFixed(2)})`;
+          ctx.fillRect(centerX - radiusX * 0.7, y1 - 2, radiusX * 1.4, spanH + 4);
+          ctx.fillStyle = `rgba(${drive.coreRgb}, ${(strength * 0.75).toFixed(2)})`;
+          ctx.fillRect(centerX - 0.75, y1, 1.5, spanH);
         } else {
           ctx.save();
-          ctx.globalAlpha = strength;
+          // Soft color-coded radial energy aura
+          ctx.globalAlpha = strength * 0.88;
           ctx.translate(centerX, centerY);
           ctx.scale(radiusX, radiusY);
           const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-          g.addColorStop(0, 'rgba(255, 207, 107, 1)');
-          g.addColorStop(0.27, 'rgba(255, 176, 54, 0.68)');
-          g.addColorStop(0.62, 'rgba(255, 156, 36, 0.22)');
-          g.addColorStop(1, 'rgba(255, 156, 36, 0)');
+          g.addColorStop(0, `rgba(${drive.coreRgb}, 0.92)`);
+          g.addColorStop(0.28, `rgba(${drive.rgb}, 0.58)`);
+          g.addColorStop(0.64, `rgba(${drive.rgb}, 0.16)`);
+          g.addColorStop(1, `rgba(${drive.rgb}, 0)`);
           ctx.fillStyle = g;
           ctx.beginPath();
           ctx.arc(0, 0, 1, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
+
+          // Crisp vertical velocity filament hugging candle edge (fades at top/bottom)
+          ctx.save();
+          const fg = ctx.createLinearGradient(0, y1 - 2, 0, y2 + 2);
+          fg.addColorStop(0, `rgba(${drive.rgb}, 0)`);
+          fg.addColorStop(0.22, `rgba(${drive.coreRgb}, ${(0.45 + strength * 0.42).toFixed(2)})`);
+          fg.addColorStop(0.5, `rgba(${drive.coreRgb}, ${(0.62 + strength * 0.36).toFixed(2)})`);
+          fg.addColorStop(0.78, `rgba(${drive.coreRgb}, ${(0.45 + strength * 0.42).toFixed(2)})`);
+          fg.addColorStop(1, `rgba(${drive.rgb}, 0)`);
+          ctx.strokeStyle = fg;
+          ctx.lineWidth = Math.min(2.2, Math.max(1.2, 1.1 + strength * 0.85));
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(centerX, y1 - 1);
+          ctx.lineTo(centerX, y2 + 1);
+          ctx.stroke();
+          ctx.restore();
         }
       }
-      if (this.visualOpts.showSessionContext && this.visualOpts.showPhaseMarkers && f.phaseStart) {
+      if (this.layers.phaseMarkers && f.phaseStart) {
         ctx.strokeStyle = 'rgba(130, 165, 205, 0.25)';
         ctx.setLineDash([4, 4]);
         ctx.beginPath(); ctx.moveTo(cx, plotTop); ctx.lineTo(cx, plotBottom); ctx.stroke();
@@ -1027,35 +1559,12 @@ class BrainFootprintChart {
       }
     }
 
-    // 2b. Live Depth Shading lines from live candle to right edge at major L2 walls
-    if (hasDom && this.visualOpts.showLiveDepthShading && activeFrame && !this.visualOpts.performanceMode) {
-      const shadeLeft = xOf(activeIdx) + 8;
-      if (plotRight > shadeLeft) {
-        const refClose = activeFrame.bar[4] || 0;
-        const maxDistPx = (Math.max(20, Number(this.visualOpts.heatmapRangeTicks) || 220)) * 0.25;
-        const allLvls = [...(this.dom.bids || []), ...(this.dom.asks || [])];
-        let maxV = 1;
-        for (const [px, v] of allLvls) {
-          if (refClose > 0 && Math.abs(px - refClose) > maxDistPx) continue;
-          if (inRange(px) && v > maxV) maxV = v;
-        }
-        const wallThr = Math.max(10, maxV * 0.45);
-        ctx.fillStyle = 'rgba(192, 202, 218, 0.16)';
-        for (const [px, v] of allLvls) {
-          if (refClose > 0 && Math.abs(px - refClose) > maxDistPx) continue;
-          if (v < wallThr || !inRange(px)) continue;
-          const yy = yOf(px);
-          if (yy >= plotTop && yy <= plotBottom) {
-            ctx.fillRect(shadeLeft, yy - 1, plotRight - shadeLeft, 2);
-          }
-        }
-      }
-    }
+    // (Live L2 Depth Heatmap is rendered seamlessly in Step 1b from plotLeft to priceAxisLeft)
 
     // 3. ATAS HVN Bands (stop at touchBar when filled, stay historically visible)
     const activeGlobalBar = activeFrame?.barIndex ?? 0;
     const firstGlobalBar = frames[0]?.barIndex ?? 0;
-    if (!hideHeavy && this.layers.hvn && this.visualOpts.useAtasHvn && this.visualOpts.showHvnBands && this.session.hvn?.nodes) {
+    if (!hideHeavy && this.layers.hvnBands && this.session.hvn?.nodes) {
       for (const n of this.session.hvn.nodes) {
         if (n.startBar > activeGlobalBar) continue;
         if (n.touchBar >= 0 && n.touchBar < firstGlobalBar) continue;
@@ -1104,7 +1613,7 @@ class BrainFootprintChart {
 
     // 3b. ATAS HVN Histograms (supports both session.hvnHistograms and session.hvn.histograms)
     const hvnHists = this.session.hvnHistograms || this.session.hvn?.histograms || [];
-    if (!hideHeavy && this.layers.hvn && this.visualOpts.useAtasHvn && this.visualOpts.showHvnHistograms && hvnHists.length) {
+    if (!hideHeavy && this.layers.hvnHistograms && hvnHists.length) {
       for (const h of hvnHists) {
         const s = this._lx(h.first), e = this._lx(h.last);
         if (s < 0 || s > activeIdx || (e >= 0 && e < firstIdx)) continue;
@@ -1123,7 +1632,7 @@ class BrainFootprintChart {
     }
 
     // 4. Session Volume & Delta Profile Histogram (crisp NT8 left-rail rendering)
-    if (this.layers.profiles) {
+    if (this.layers.volumeProfile || this.layers.deltaProfile) {
       const profList = [];
       if (this.session.profile?.rows?.length) profList.push(this.session.profile);
       if (Array.isArray(this.session.profiles)) profList.push(...this.session.profiles);
@@ -1142,11 +1651,13 @@ class BrainFootprintChart {
           const yy = yOf(px);
           const isPoc = prof.poc != null && Math.abs(px - prof.poc) < 0.13;
           const inside = prof.val != null && prof.vah != null && px >= prof.val && px <= prof.vah;
-          ctx.fillStyle = isPoc
-            ? 'rgba(255, 207, 91, 0.72)'
-            : inside ? 'rgba(92, 155, 220, 0.42)' : 'rgba(108, 127, 153, 0.26)';
-          ctx.fillRect(plotLeft, yy - tickPx / 2, bw, Math.max(1.5, tickPx));
-          if (this.visualOpts.showDeltaProfile && delta != null && delta !== 0 && !isPoc) {
+          if (this.layers.volumeProfile) {
+            ctx.fillStyle = isPoc
+              ? 'rgba(255, 207, 91, 0.72)'
+              : inside ? 'rgba(92, 155, 220, 0.42)' : 'rgba(108, 127, 153, 0.26)';
+            ctx.fillRect(plotLeft, yy - tickPx / 2, bw, Math.max(1.5, tickPx));
+          }
+          if (this.layers.deltaProfile && delta != null && delta !== 0 && (!isPoc || !this.layers.volumeProfile)) {
             const dw = Math.min(bw, (Math.abs(delta) / maxV) * profW);
             ctx.fillStyle = delta > 0 ? 'rgba(73, 203, 162, 0.52)' : 'rgba(233, 108, 115, 0.52)';
             ctx.fillRect(plotLeft, yy - tickPx / 2, dw, Math.max(1.5, tickPx));
@@ -1156,12 +1667,13 @@ class BrainFootprintChart {
     }
 
     // 5. Engine Zone Bands (behind candles when RenderBehindCandles is true)
-    if (!hideHeavy && this.visualOpts.renderBehindCandles && this.layers.zones && this.session.zones) {
+    const anyZoneLayer = this.layers.stackZones || this.layers.effortZones || this.layers.absorptionZones || this.layers.retest50Zones;
+    if (!hideHeavy && this.visualOpts.renderBehindCandles && anyZoneLayer && this.session.zones) {
       this._drawZones(ctx, this.session.zones, firstIdx, lastIdx, activeIdx, firstGlobalBar, activeGlobalBar, plotLeft, plotRight, xOf, yOf, inRange);
     }
 
     // 6. Virgin POCs & Developing POC / VAH / VAL / VWAP
-    if (this.layers.pocs) {
+    if (this.layers.virginPocs) {
       for (const p of this.session.zones?.pocs || []) {
         const s = this._lx(p.startBar);
         const e = p.endBar >= 0 ? this._lx(p.endBar) : -1;
@@ -1182,16 +1694,18 @@ class BrainFootprintChart {
           this._drawPill(ctx, Math.min(plotRight - 22, x1), yOf(p.price), 'vPOC', '#ffc32d', 'rgba(14, 19, 29, 0.90)');
         }
       }
+    }
 
-      // Developing POC, VAH, VAL, VWAP curves + right-side labels
+    // Developing POC, VAH, VAL, VWAP curves + right-side labels
+    if (this.layers.devPoc || this.layers.devValueArea || this.layers.sessionVwap) {
       const levelDefs = [
-        [0, '#ffd166', 'POC', 1.1, [2, 2], 0.65],
-        [1, '#8ecae6', 'VAH', 1.0, [3, 3], 0.45],
-        [2, '#8ecae6', 'VAL', 1.0, [3, 3], 0.45],
-        [3, '#4ed273', 'VWAP', 1.4, [], 0.9]
+        [0, '#ffd166', 'POC', 1.1, [2, 2], 0.65, this.layers.devPoc],
+        [1, '#8ecae6', 'VAH', 1.0, [3, 3], 0.45, this.layers.devValueArea],
+        [2, '#8ecae6', 'VAL', 1.0, [3, 3], 0.45, this.layers.devValueArea],
+        [3, '#4ed273', 'VWAP', 1.4, [], 0.9, this.layers.sessionVwap]
       ];
-      for (const [li, col, lbl, lw, dash, alpha] of levelDefs) {
-        if (li === 0 && !this.visualOpts.showDevelopingPoc) continue;
+      for (const [li, col, lbl, lw, dash, alpha, on] of levelDefs) {
+        if (!on) continue;
         ctx.save();
         ctx.globalAlpha = alpha;
         this._drawCurve(ctx, frames, firstIdx, lastIdx, xOf, yOf, f => f.levels?.[li], col, lw, dash);
@@ -1207,24 +1721,24 @@ class BrainFootprintChart {
     }
 
     // 7. Effort EMA20 & Deep Effort CVD Dots
-    if (this.layers.ema && this.visualOpts.useDeepEfforts) {
+    if (this.layers.ema) {
       this._drawCurve(ctx, frames, firstIdx, lastIdx, xOf, yOf, f => f.effortEma, '#4ed273', 1.4, []);
-      if (this.visualOpts.deepEffortShowCvdDots) {
-        for (let i = firstIdx; i <= lastIdx; i++) {
-          const f = frames[i];
-          if (!f.effortCvd) continue;
-          const p = f.effortCvd > 0 ? f.bar[3] - 1.5 : f.bar[2] + 1.5;
-          if (!inRange(p)) continue;
-          ctx.fillStyle = f.effortCvd > 0 ? '#ffd700' : '#ee82ee';
-          ctx.beginPath();
-          ctx.arc(xOf(i), yOf(p), 2.8, 0, Math.PI * 2);
-          ctx.fill();
-        }
+    }
+    if (this.layers.effortCvdDots) {
+      for (let i = firstIdx; i <= lastIdx; i++) {
+        const f = frames[i];
+        if (!f.effortCvd) continue;
+        const p = f.effortCvd > 0 ? f.bar[3] - 1.5 : f.bar[2] + 1.5;
+        if (!inRange(p)) continue;
+        ctx.fillStyle = f.effortCvd > 0 ? '#ffd700' : '#ee82ee';
+        ctx.beginPath();
+        ctx.arc(xOf(i), yOf(p), 2.8, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
 
     // 8. Stop Profile Histogram (left edge, with peak S+/S- labels like NT8)
-    if (!hideHeavy && this.layers.stopProfile && this.visualOpts.displayMode === 'Analysis') {
+    if (!hideHeavy && this.layers.stopProfile) {
       const stopMap = this._stopProfileAt(activeIdx);
       if (stopMap.size) {
         let maxS = 1;
@@ -1252,253 +1766,299 @@ class BrainFootprintChart {
       }
     }
 
-    // 9. Candles OR Volumetric Footprint Clusters
+    // 9. Candles OR Volumetric Footprint Clusters (+ Volume Heatmap in all zoom levels)
     const pxPerTick = Math.abs(yOf(0) - yOf(0.25));
+    const fpHeatScale = this.layers.fpHeatmap
+      ? this._computeVisibleFpScale(frames, firstIdx, lastIdx)
+      : null;
     for (let i = firstIdx; i <= lastIdx; i++) {
       const f = frames[i];
       const cx = xOf(i);
       if (showFootprint) {
-        this._drawFootprintBar(ctx, f, cx, yOf, pxPerTick);
+        this._drawFootprintBar(ctx, f, cx, yOf, pxPerTick, fpMode, fpHeatScale);
       } else {
+        // Avoid painting executed candle volume streaks on top of the live L2 Bookmap heatmap
+        if (fpHeatScale && !(hasDom && this.layers.liveDepthShading)) {
+          this._drawCandleVolumeHeatmap(ctx, f, cx, yOf, pxPerTick, fpHeatScale);
+        }
         this._drawCandleBar(ctx, f, cx, yOf);
       }
     }
 
     // 9b. Engine Zone Bands in front of candles when RenderBehindCandles is false
-    if (!hideHeavy && !this.visualOpts.renderBehindCandles && this.layers.zones && this.session.zones) {
+    if (!hideHeavy && !this.visualOpts.renderBehindCandles && anyZoneLayer && this.session.zones) {
       this._drawZones(ctx, this.session.zones, firstIdx, lastIdx, activeIdx, firstGlobalBar, activeGlobalBar, plotLeft, plotRight, xOf, yOf, inRange);
     }
 
-    // 10. Rich Vector Markers, Analytical Arrows, Deep Effort Pills, Heavy Absorption Bubbles, Zone Milestones & DrawEvents
-    if (this.layers.markers && !hideHeavy) {
+    // 10. Adaptive Vertical Signal Stacker (Zero-Overlap Futuristic Micro-Badges, Vector Glyphs & HUD Nodes)
+    const signalStacker = this._createSignalStacker(frames, firstIdx, lastIdx, xOf, yOf, plotTop, plotBottom);
+
+    if (!hideHeavy) {
       const volTxt = n => n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(n);
+      const bullCol = this.theme.bull || '#10b981';
+      const bearCol = this.theme.bear || '#f43f5e';
+      const perf = Boolean(this.visualOpts.performanceMode);
 
-      // 10a. Per-bar compact fallback label above high only when no vector pill handles those items
-      ctx.font = '10.5px Segoe UI, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      for (let i = firstIdx; i <= lastIdx; i++) {
-        const f = frames[i];
-        const ms = f.markers || [];
-        const hasStructMarker = ms.some(m => m[0] === 'Bos' || m[0] === 'Choch');
-        const hasRxnMarker = ms.some(m => m[0] === 'ZoneReaction');
-        const hasAgreePill = Boolean(f.agreement) || (f.proposed?.votes >= 5);
-        const label = [
-          (f.event && !hasStructMarker) ? (Math.abs(f.event) === 2 ? 'CHoCH' : 'BOS') : '',
-          (f.reaction && !hasRxnMarker && !this.layers.agreements) ? 'RXN' : '',
-          (hasAgreePill && !this.layers.agreements) ? ('★' + (f.agreement?.votes ?? f.proposed?.votes)) : '',
-          (f.deferred && !this.layers.agreements) ? '↳' : ''
-        ].filter(Boolean).join(' ');
-        if (label) {
-          ctx.fillStyle = '#ffe09a';
-          ctx.fillText(label, xOf(i), yOf(f.bar[2]) - 9);
-        }
-        // Analytical signal arrows
-        if (f.analytical) {
-          const bull = f.analytical > 0;
-          const p = bull ? f.bar[3] : f.bar[2];
-          ctx.fillStyle = bull ? '#61e0bf' : '#ff9188';
-          ctx.font = '12px Segoe UI, sans-serif';
-          ctx.fillText(bull ? '▲' : '▼', xOf(i), yOf(p) + (bull ? 15 : -15));
-          ctx.font = '10.5px Segoe UI, sans-serif';
-        }
-      }
-
-      // 10b. Markers with their original NT8 vector intent (Sweep, AggressiveSweep, RXN ★, STOP, 50% IN, EarlyAbsorption diamond, BOS/CHoCH pills)
-      for (let i = firstIdx; i <= lastIdx; i++) {
-        const f = frames[i];
-        if (!f.markers?.length) continue;
-        const xx = xOf(i);
-        for (const [kind, dir, p, tag, isStar] of f.markers) {
-          if (!inRange(p)) continue;
-          const yy = yOf(p), bull = dir > 0;
-          const fg = this.markerColors[kind] || '#e2ecf7';
-          if (kind === 'Sweep') {
-            if (!this.visualOpts.showSweepIcons) continue;
-            ctx.fillStyle = bull ? 'rgba(0,225,255,0.22)' : 'rgba(255,165,45,0.22)';
-            ctx.beginPath(); ctx.arc(xx, yy + (bull ? 15 : -15), 9, 0, Math.PI * 2); ctx.fill();
-            ctx.fillStyle = fg; ctx.font = '12px Segoe UI, sans-serif'; ctx.textAlign = 'center';
-            ctx.fillText('⚡', xx, yy + (bull ? 16 : -14));
-          } else if (kind === 'AggressiveSweep') {
-            if (!this.visualOpts.showAggSweepChevrons) continue;
-            ctx.strokeStyle = fg; ctx.lineWidth = 1.6;
-            const cy = yy + (bull ? 16 : -16), d = bull ? -1 : 1;
-            ctx.beginPath(); ctx.moveTo(xx - 4.5, cy - d * 2); ctx.lineTo(xx, cy + d * 2.5); ctx.lineTo(xx + 4.5, cy - d * 2); ctx.stroke();
-            ctx.beginPath(); ctx.moveTo(xx - 4.5, cy - d * 5); ctx.lineTo(xx, cy - d * 1); ctx.lineTo(xx + 4.5, cy - d * 5); ctx.stroke();
-          } else if (kind === 'ZoneReaction') {
-            if (!this.visualOpts.enableZoneReactions) continue;
-            const text = tag || (bull ? 'RXN ▲' : 'RXN ▼');
-            this._drawPill(ctx, xx, yy + (bull ? 22 : -22), text, isStar ? '#ffdc4b' : bull ? '#2ae888' : '#ff556c', isStar ? 'rgba(58,44,12,0.92)' : bull ? 'rgba(16,52,36,0.92)' : 'rgba(58,18,28,0.92)');
-          } else if (kind === 'StopRun') {
-            if (!this.visualOpts.showStopRuns) continue;
-            this._drawPill(ctx, xx, yy + (bull ? -22 : 22), tag || (bull ? 'STOP ▲' : 'STOP ▼'), '#ffdc4b', 'rgba(58,44,12,0.92)');
-          } else if (kind === 'Retest50Entry') {
-            if (!this.visualOpts.enableAuto50Retest) continue;
-            this._drawPill(ctx, xx, yy + (bull ? 20 : -20), tag || (bull ? '50% IN ▲' : '50% IN ▼'), '#ffdc4b', 'rgba(58,44,12,0.92)');
-          } else if (kind === 'EarlyAbsorption') {
-            if (!this.visualOpts.showPersistentZones) continue;
-            const cy = yy + (bull ? 28 : -28);
-            ctx.fillStyle = bull ? 'rgba(42,232,136,0.22)' : 'rgba(255,85,108,0.22)';
-            ctx.beginPath(); ctx.arc(xx, cy, 11, 0, Math.PI * 2); ctx.fill();
-            ctx.fillStyle = '#0c1018';
-            ctx.strokeStyle = bull ? '#2ae888' : '#ff556c';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath(); ctx.moveTo(xx, cy - 7); ctx.lineTo(xx + 7, cy); ctx.lineTo(xx, cy + 7); ctx.lineTo(xx - 7, cy); ctx.closePath();
-            ctx.fill(); ctx.stroke();
-          } else if (kind === 'Choch' || kind === 'Bos') {
-            if (!this.visualOpts.showChochBosPills) continue;
-            this._drawPill(ctx, xx, yy + (bull ? -18 : 18), tag || (kind === 'Choch' ? (bull ? 'CHoCH ▲' : 'CHoCH ▼') : (bull ? 'BOS ▲' : 'BOS ▼')), bull ? '#2ae888' : '#ff556c', bull ? 'rgba(16,52,36,0.92)' : 'rgba(58,18,28,0.92)');
-          } else if (kind === 'Iceberg') {
-            if (!this.visualOpts.showIcebergs) continue;
-            this._drawPill(ctx, xx, yy + (bull ? 18 : -18), tag || '❄ ICE', '#b088f3', 'rgba(28,18,48,0.92)');
-          } else if (kind === 'HeatmapWallAbsorb') {
-            if (!this.visualOpts.showHeatmapEvents) continue;
-            this._drawPill(ctx, xx, yy + (bull ? 24 : -24), tag || '▣ WALL ABS', '#b388eb', 'rgba(32,16,52,0.92)');
-          } else if (kind === 'HeatmapWallPull') {
-            if (!this.visualOpts.showHeatmapEvents) continue;
-            this._drawPill(ctx, xx, yy + (bull ? 24 : -24), tag || '▢ WALL PULL', '#8093f1', 'rgba(18,24,48,0.92)');
-          } else {
-            ctx.fillStyle = fg; ctx.font = '11px Segoe UI, sans-serif'; ctx.textAlign = 'center';
-            ctx.fillText((this.markerShapes[kind] || '•') + (tag ? ' ' + tag : ''), xx, yy - 10);
-          }
-        }
-        // Render StopRunSignal / Retest50EntrySignal series fallback if bar has signal without duplicate marker
-        if (f.stopRunSignal && this.visualOpts.showStopRuns && !(f.markers || []).some(m => m[0] === 'StopRun')) {
-          const bull = f.stopRunSignal > 0;
-          const yy = yOf(bull ? f.bar[3] : f.bar[2]);
-          this._drawPill(ctx, xx, yy + (bull ? -22 : 22), bull ? 'STOP ▲' : 'STOP ▼', '#ffdc4b', 'rgba(58,44,12,0.92)');
-        }
-        if (f.retest50Signal && this.visualOpts.enableAuto50Retest && !(f.markers || []).some(m => m[0] === 'Retest50Entry')) {
-          const bull = f.retest50Signal > 0;
-          const yy = yOf(bull ? f.bar[3] : f.bar[2]);
-          this._drawPill(ctx, xx, yy + (bull ? 20 : -20), bull ? '50% IN ▲' : '50% IN ▼', '#ffdc4b', 'rgba(58,44,12,0.92)');
-        }
-        if (f.earlyAbsSignal && this.visualOpts.showPersistentZones && !(f.markers || []).some(m => m[0] === 'EarlyAbsorption')) {
-          const bull = f.earlyAbsSignal > 0;
-          const cy = yOf(bull ? f.bar[3] : f.bar[2]) + (bull ? 28 : -28);
-          ctx.fillStyle = bull ? 'rgba(42,232,136,0.22)' : 'rgba(255,85,108,0.22)';
-          ctx.beginPath(); ctx.arc(xx, cy, 11, 0, Math.PI * 2); ctx.fill();
-          ctx.fillStyle = '#0c1018';
-          ctx.strokeStyle = bull ? '#2ae888' : '#ff556c';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath(); ctx.moveTo(xx, cy - 7); ctx.lineTo(xx + 7, cy); ctx.lineTo(xx, cy + 7); ctx.lineTo(xx - 7, cy); ctx.closePath();
-          ctx.fill(); ctx.stroke();
-        }
-        if (f.reaction && this.visualOpts.enableZoneReactions && !(f.markers || []).some(m => m[0] === 'ZoneReaction')) {
-          const bull = f.reaction > 0;
-          const yy = yOf(bull ? f.bar[3] : f.bar[2]);
-          this._drawPill(ctx, xx, yy + (bull ? 22 : -22), bull ? 'RXN ▲' : 'RXN ▼', bull ? '#2ae888' : '#ff556c', bull ? 'rgba(16,52,36,0.92)' : 'rgba(58,18,28,0.92)');
-        }
-      }
-
-      // 10c. Deep Effort Signal Pills (e.g. "▲ A+ EXHAUST 8/10")
-      if (this.visualOpts.useDeepEfforts && this.visualOpts.showEffortSignals && this.visualOpts.deepEffortShowScoreLabel) {
-        for (let i = firstIdx; i <= lastIdx; i++) {
-          const f = frames[i];
-          if (!f.effortLabel) continue;
-          const bull = f.effortScore > 0;
-          const p = bull ? f.bar[3] : f.bar[2];
-          if (!inRange(p)) continue;
-          const text = (bull ? '▲ ' : '▼ ') + String(f.effortLabel).split('·')[0].trim();
-          this._drawPill(ctx, xOf(i), yOf(p) + (bull ? 26 : -26), text, bull ? '#45e4a8' : '#eb8af5', 'rgba(13,20,32,0.92)');
-        }
-      }
-
-      // 10d. ATAS Heavy Absorption Bubbles (circular volume rings on Bid/Ask absorption ticks)
-      if (this.visualOpts.useAtasHeavyAbsorption && this.visualOpts.showAbsorptionBubbles) {
+      // 10a. On-Wick Heavy Absorption HUD Nodes FIRST so above/below signals reserve space around them
+      if (this.layers.heavyAbsorption) {
         for (let i = firstIdx; i <= lastIdx; i++) {
           const f = frames[i];
           if (!f.heavy) continue;
           const xx = xOf(i);
-          for (const [v, p, col] of [[f.heavy.ask, f.heavy.askTick, '#ff4500'], [f.heavy.bid, f.heavy.bidTick, '#00ff7f']]) {
+          for (const [v, p, col, isAsk] of [
+            [f.heavy.ask, f.heavy.askTick, '#ff5c38', true],
+            [f.heavy.bid, f.heavy.bidTick, '#00f2a6', false]
+          ]) {
             if (!(v > 0) || !inRange(p)) continue;
-            const radius = Math.max(8, Math.min(20, 8 + Math.sqrt(v) * 0.42));
+            const radius = Math.max(6.5, Math.min(13, 6.2 + Math.sqrt(v) * 0.28));
             const yy = yOf(p);
-            ctx.fillStyle = 'rgba(14, 20, 30, 0.88)';
+            signalStacker.reserveBubble(i, yy, radius);
+
+            ctx.save();
+            // Sleek obsidian-glass node with thin neon energy ring
+            const bgGrad = ctx.createRadialGradient(xx - radius * 0.25, yy - radius * 0.25, 0.5, xx, yy, radius);
+            bgGrad.addColorStop(0, 'rgba(24, 34, 54, 0.94)');
+            bgGrad.addColorStop(1, 'rgba(8, 12, 22, 0.92)');
+            ctx.fillStyle = bgGrad;
+            if (!perf) {
+              ctx.shadowColor = col;
+              ctx.shadowBlur = 7;
+            }
+            ctx.beginPath();
+            ctx.arc(xx, yy, radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
             ctx.strokeStyle = col;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath(); ctx.arc(xx, yy, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-            ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 10px Cascadia Mono, Consolas, monospace';
+            ctx.lineWidth = 1.35;
+            ctx.stroke();
+
+            // Subtle inner specular rim
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+            ctx.lineWidth = 0.6;
+            ctx.beginPath();
+            ctx.arc(xx, yy, Math.max(2, radius - 1.5), 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = '#f8fafc';
+            ctx.font = `700 ${radius >= 10 ? 8.5 : 7.8}px ${this.theme.fontMono}`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(volTxt(v), xx, yy + 0.5);
+            ctx.restore();
+          }
+        }
+      }
+
+      // 10b. Collect & vertically stack all per-bar signals in clean hierarchy (Tier 1 glyphs -> Tier 2 chips -> Tier 3 callouts)
+      for (let i = firstIdx; i <= lastIdx; i++) {
+        const f = frames[i];
+        const xx = xOf(i);
+        const ms = f.markers || [];
+        const hasKind = k => ms.some(m => m[0] === k);
+
+        // --- TIER 1: Compact Vector Glyphs (closest to candle wick) ---
+        if (this.layers.analyticalArrows && f.analytical) {
+          const bull = f.analytical > 0;
+          const side = bull ? 'below' : 'above';
+          const slot = signalStacker.place(i, side, 10, 9);
+          this._drawVectorArrow(ctx, xx, slot.cy, bull, bull ? bullCol : bearCol, !perf);
+        }
+
+        if (ms.length) {
+          for (const [kind, dir, p] of ms) {
+            if (!inRange(p)) continue;
+            const bull = dir > 0;
+            const side = bull ? 'below' : 'above';
+            if (kind === 'Sweep' && this.layers.sweeps) {
+              const slot = signalStacker.place(i, side, 12, 12);
+              this._drawVectorSweep(ctx, xx, slot.cy, bull ? '#22d3ee' : '#fb923c', !perf);
+            } else if (kind === 'AggressiveSweep' && this.layers.aggSweeps) {
+              const slot = signalStacker.place(i, side, 12, 11);
+              this._drawVectorAggSweep(ctx, xx, slot.cy, bull, bull ? '#38bdf8' : '#f97316', !perf);
+            } else if (kind === 'EarlyAbsorption' && this.layers.earlyAbsorption) {
+              const slot = signalStacker.place(i, side, 12, 12);
+              this._drawVectorDiamond(ctx, xx, slot.cy, bull ? bullCol : bearCol, !perf);
+            }
+          }
+        }
+
+        if (f.earlyAbsSignal && this.layers.earlyAbsorption && !hasKind('EarlyAbsorption')) {
+          const bull = f.earlyAbsSignal > 0;
+          const slot = signalStacker.place(i, bull ? 'below' : 'above', 12, 12);
+          this._drawVectorDiamond(ctx, xx, slot.cy, bull ? bullCol : bearCol, !perf);
+        }
+
+        // --- TIER 2: Futuristic Compact Micro-Badges (BOS/CHoCH, RXN, STOP, 50%, ICE, WALL, EFFORT) ---
+        const placeChip = (side, text, fg, bg, opts = {}) => {
+          const dim = this._measurePill(ctx, text, opts);
+          const slot = signalStacker.place(i, side, dim.w, dim.h);
+          if (slot.dist > 20) {
+            this._drawMicroLeader(ctx, xx, slot.anchorY, slot.cy, slot.side, fg, 0.36);
+          }
+          this._drawPill(ctx, xx, slot.cy, text, fg, bg, opts);
+        };
+
+        // Fallback BOS / CHoCH micro-chip when no explicit marker exists
+        if (this.layers.bosChoch && f.event && !hasKind('Bos') && !hasKind('Choch')) {
+          const bull = f.event > 0;
+          const lbl = Math.abs(f.event) === 2 ? 'CHoCH' : 'BOS';
+          placeChip('above', lbl, bull ? bullCol : bearCol, null, { compact: true });
+        }
+
+        if (ms.length) {
+          for (const [kind, dir, p, tag, isStar] of ms) {
+            if (!inRange(p)) continue;
+            const bull = dir > 0;
+            const fg = this.markerColors[kind] || '#e2ecf7';
+            if (kind === 'Choch' || kind === 'Bos') {
+              if (!this.layers.bosChoch) continue;
+              const raw = tag ? String(tag).replace(/\s*[▲▼]/g, '').trim() : (kind === 'Choch' ? 'CHoCH' : 'BOS');
+              placeChip(bull ? 'above' : 'below', `${raw}${bull ? ' ▲' : ' ▼'}`, bull ? bullCol : bearCol, null, { compact: true });
+            } else if (kind === 'ZoneReaction') {
+              if (!this.layers.zoneReactions) continue;
+              const txt = tag ? String(tag).trim() : `${isStar ? '★ ' : ''}RXN ${bull ? '▲' : '▼'}`;
+              placeChip(bull ? 'below' : 'above', txt, isStar ? '#facc15' : (bull ? bullCol : bearCol), null, { compact: true, star: Boolean(isStar) });
+            } else if (kind === 'StopRun') {
+              if (!this.layers.stopRuns) continue;
+              placeChip(bull ? 'above' : 'below', tag || `STOP ${bull ? '▲' : '▼'}`, '#fbbf24', null, { compact: true });
+            } else if (kind === 'Retest50Entry') {
+              if (!this.layers.retest50Signals) continue;
+              placeChip(bull ? 'below' : 'above', tag ? String(tag).replace('50% IN', '50%') : `50% ${bull ? '▲' : '▼'}`, '#38bdf8', null, { compact: true });
+            } else if (kind === 'Iceberg') {
+              if (!this.layers.icebergs) continue;
+              placeChip(bull ? 'below' : 'above', tag || 'ICE', '#c084fc', null, { compact: true });
+            } else if (kind === 'HeatmapWallAbsorb') {
+              if (!this.layers.heatmapWalls) continue;
+              placeChip(bull ? 'below' : 'above', tag ? String(tag).replace('▣ ', '') : 'WALL ABS', '#c084fc', null, { compact: true });
+            } else if (kind === 'HeatmapWallPull') {
+              if (!this.layers.heatmapWalls) continue;
+              placeChip(bull ? 'below' : 'above', tag ? String(tag).replace('▢ ', '') : 'WALL PULL', '#818cf8', null, { compact: true });
+            } else if (kind !== 'Sweep' && kind !== 'AggressiveSweep' && kind !== 'EarlyAbsorption' && this.layers.markers) {
+              const txt = (this.markerShapes[kind] || '•') + (tag ? ' ' + tag : '');
+              placeChip('above', txt, fg, null, { compact: true });
+            }
+          }
+        }
+
+        // Series fallback signals (when no duplicate marker object was emitted)
+        if (f.stopRunSignal && this.layers.stopRuns && !hasKind('StopRun')) {
+          const bull = f.stopRunSignal > 0;
+          placeChip(bull ? 'above' : 'below', `STOP ${bull ? '▲' : '▼'}`, '#fbbf24', null, { compact: true });
+        }
+        if (f.retest50Signal && this.layers.retest50Signals && !hasKind('Retest50Entry')) {
+          const bull = f.retest50Signal > 0;
+          placeChip(bull ? 'below' : 'above', `50% ${bull ? '▲' : '▼'}`, '#38bdf8', null, { compact: true });
+        }
+        if (f.reaction && this.layers.zoneReactions && !hasKind('ZoneReaction')) {
+          const bull = f.reaction > 0;
+          placeChip(bull ? 'below' : 'above', `RXN ${bull ? '▲' : '▼'}`, bull ? bullCol : bearCol, null, { compact: true });
+        }
+
+        // Deep Effort Signal chip (compact e.g. "A+ EXH")
+        if (this.layers.effortSignals && f.effortLabel) {
+          const bull = f.effortScore > 0;
+          const p = bull ? f.bar[3] : f.bar[2];
+          if (inRange(p)) {
+            const cleanLbl = String(f.effortLabel).split('·')[0].trim().replace(/EXHAUST/i, 'EXH');
+            placeChip(bull ? 'below' : 'above', `${bull ? '▲ ' : '▼ '}${cleanLbl}`, bull ? '#34d399' : '#e879f9', null, { compact: true });
           }
         }
       }
 
       // 10e. Zone Milestones (touch ring + hold dot) for stack & absorption zones
-      const milestoneZones = [
-        ...(this.visualOpts.showStackedImbalance && this.visualOpts.showStackedMilestones ? (this.session.zones?.stack || []) : []),
-        ...(this.visualOpts.showPersistentZones ? (this.session.zones?.absorption || []) : [])
-      ];
-      for (const z of milestoneZones) {
-        const s = this._lx(z.startBar), e = z.endBar >= 0 ? this._lx(z.endBar) : -1;
-        if (s < 0 || s > activeIdx || (e >= 0 && e < firstIdx)) continue;
-        const center = (z.bottom + z.top) / 2;
-        if (!inRange(center)) continue;
-        const col = z.isBull ? '#2ad8ff' : '#ff984c';
-        const tb = z.firstTouchBar >= 0 ? this._lx(z.firstTouchBar) : -1;
-        const hb = z.holdBar >= 0 ? this._lx(z.holdBar) : -1;
-        if (tb >= firstIdx && tb <= activeIdx) {
-          ctx.strokeStyle = col; ctx.lineWidth = 1.1;
-          ctx.beginPath(); ctx.arc(xOf(tb), yOf(center), 3.2, 0, Math.PI * 2); ctx.stroke();
-        }
-        if (hb >= firstIdx && hb <= activeIdx) {
-          ctx.fillStyle = col;
-          ctx.beginPath(); ctx.arc(xOf(hb), yOf(center), 2.2, 0, Math.PI * 2); ctx.fill();
+      if (this.layers.zoneMilestones) {
+        const milestoneZones = [
+          ...(this.session.zones?.stack || []),
+          ...(this.session.zones?.absorption || [])
+        ];
+        for (const z of milestoneZones) {
+          const s = this._lx(z.startBar), e = z.endBar >= 0 ? this._lx(z.endBar) : -1;
+          if (s < 0 || s > activeIdx || (e >= 0 && e < firstIdx)) continue;
+          const center = (z.bottom + z.top) / 2;
+          if (!inRange(center)) continue;
+          const col = z.isBull ? '#2ad8ff' : '#ff984c';
+          const tb = z.firstTouchBar >= 0 ? this._lx(z.firstTouchBar) : -1;
+          const hb = z.holdBar >= 0 ? this._lx(z.holdBar) : -1;
+          if (tb >= firstIdx && tb <= activeIdx) {
+            ctx.strokeStyle = col; ctx.lineWidth = 1.1;
+            ctx.beginPath(); ctx.arc(xOf(tb), yOf(center), 3.2, 0, Math.PI * 2); ctx.stroke();
+          }
+          if (hb >= firstIdx && hb <= activeIdx) {
+            ctx.fillStyle = col;
+            ctx.beginPath(); ctx.arc(xOf(hb), yOf(center), 2.2, 0, Math.PI * 2); ctx.fill();
+          }
         }
       }
 
       // 10f. Draw.Text / Draw.Dot / Draw.Triangle events from smartDeepEffortsNQ
-      for (let i = firstIdx; i <= lastIdx; i++) {
-        const list = this.eventsByLocal.get(i);
-        if (!list) continue;
-        for (const [, kind, p, text, color] of list) {
-          if (!(p > 0) || !inRange(p)) continue;
-          const xx = xOf(i), yy = yOf(p);
-          ctx.fillStyle = color || '#e2ecf7';
-          if (kind === 'Dot') { ctx.beginPath(); ctx.arc(xx, yy, 2.5, 0, Math.PI * 2); ctx.fill(); }
-          else if (kind === 'TriangleUp') { ctx.font = '11px Segoe UI, sans-serif'; ctx.textAlign = 'center'; ctx.fillText('▲', xx, yy); }
-          else if (kind === 'TriangleDown') { ctx.font = '11px Segoe UI, sans-serif'; ctx.textAlign = 'center'; ctx.fillText('▼', xx, yy); }
-          else if (kind === 'Text' && text) { ctx.font = '9px Segoe UI, sans-serif'; ctx.textAlign = 'left'; ctx.fillText(String(text), xx + 2, yy); }
+      if (this.layers.deepEffortEvents) {
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const list = this.eventsByLocal.get(i);
+          if (!list) continue;
+          for (const [, kind, p, text, color] of list) {
+            if (!(p > 0) || !inRange(p)) continue;
+            const xx = xOf(i), yy = yOf(p);
+            const col = color || '#e2ecf7';
+            ctx.save();
+            ctx.fillStyle = col;
+            if (kind === 'Dot') {
+              ctx.beginPath(); ctx.arc(xx, yy, 2.4, 0, Math.PI * 2); ctx.fill();
+            } else if (kind === 'TriangleUp') {
+              const slot = signalStacker.place(i, 'below', 9, 8);
+              this._drawVectorArrow(ctx, xx, slot.cy, true, col, false);
+            } else if (kind === 'TriangleDown') {
+              const slot = signalStacker.place(i, 'above', 9, 8);
+              this._drawVectorArrow(ctx, xx, slot.cy, false, col, false);
+            } else if (kind === 'Text' && text) {
+              ctx.font = `600 8.5px ${this.theme.fontSans}`;
+              ctx.textAlign = 'left';
+              ctx.fillText(String(text), xx + 3, yy);
+            }
+            ctx.restore();
+          }
         }
       }
     }
 
-    // 11. Agreement ★ Signals (NT8 Gold Callout + Dotted Leader), Deferred Confirmations & Trade Brackets
-    if (this.layers.agreements) {
+    // 11. Tier 3 Flagship Agreement ★ & Deferred Callouts (vertically stacked cleanly outside Tier 1/2)
+    if (this.layers.agreementStars || this.layers.deferredSignals || this.layers.tradeBrackets) {
       for (let i = firstIdx; i <= lastIdx; i++) {
         const f = frames[i];
         const cx = xOf(i);
         const agr = f.agreement || (f.proposed?.votes >= 5 ? f.proposed : null);
-        if (agr) {
+        if (this.layers.agreementStars && agr) {
           const isBull = (agr.side ?? 1) > 0;
-          const anchorY = isBull ? yOf(f.bar[3]) + 4 : yOf(f.bar[2]) - 4;
-          const boxY = Math.max(plotTop + 14, Math.min(plotBottom - 14, isBull ? yOf(f.bar[3]) + 44 : yOf(f.bar[2]) - 44));
-          ctx.save();
-          ctx.strokeStyle = 'rgba(255, 220, 75, 0.72)';
-          ctx.setLineDash([2, 2]);
-          ctx.lineWidth = 1;
-          ctx.beginPath(); ctx.moveTo(cx, anchorY); ctx.lineTo(cx, boxY); ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.restore();
+          const side = isBull ? 'below' : 'above';
+          const lbl = this.barWidth >= 18
+            ? `★ ${agr.votes} ${isBull ? 'LONG' : 'SHORT'}`
+            : `★ ${agr.votes}${isBull ? 'L' : 'S'}`;
+          const opts = { tall: true, star: true };
+          const dim = this._measurePill(ctx, lbl, opts);
+          const slot = signalStacker.place(i, side, dim.w, dim.h, { extraGap: 4 });
+          this._drawMicroLeader(ctx, cx, slot.anchorY, slot.cy, slot.side, '#facc15', 0.65);
           this._drawPill(
-            ctx, cx, boxY,
-            `★ ${agr.votes} ${isBull ? 'LONG' : 'SHORT'}`,
-            '#ffdc4b',
-            isBull ? 'rgba(14, 34, 24, 0.96)' : 'rgba(42, 16, 20, 0.96)'
+            ctx, cx, slot.cy, lbl,
+            '#facc15',
+            isBull ? 'rgba(10, 32, 24, 0.94)' : 'rgba(38, 12, 20, 0.94)',
+            opts
           );
         }
-        if (f.deferred) {
+        if (this.layers.deferredSignals && f.deferred) {
           const isBull = (f.deferred.side ?? 1) > 0;
-          const sy = isBull ? yOf(f.bar[3]) + 62 : yOf(f.bar[2]) - 62;
-          this._drawPill(ctx, cx, sy, `DEF ${isBull ? '▲' : '▼'}`, '#ffe082', '#3a2d10');
+          const side = isBull ? 'below' : 'above';
+          const lbl = `DEF ${isBull ? '▲' : '▼'}`;
+          const dim = this._measurePill(ctx, lbl, { compact: true });
+          const slot = signalStacker.place(i, side, dim.w, dim.h);
+          if (slot.dist > 20) {
+            this._drawMicroLeader(ctx, cx, slot.anchorY, slot.cy, slot.side, '#fcd34d', 0.42);
+          }
+          this._drawPill(ctx, cx, slot.cy, lbl, '#fcd34d', null, { compact: true });
         }
       }
 
       // Draw active proposed bracket on the current replay bar
-      if (activeFrame?.proposed) {
+      if (this.layers.tradeBrackets && activeFrame?.proposed) {
         const p = activeFrame.proposed;
         const xx = xOf(activeIdx);
         const slPx = p.stopPx ?? p.stopPrice;
@@ -1517,12 +2077,12 @@ class BrainFootprintChart {
       }
     }
 
-    // 11a. Trade Brackets (automatic session brackets respect ShowAgreementSignal; selectedFill from Lab/Ledger ALWAYS renders)
-    if (activeFrame && ((this.layers.agreements && this.visualOpts.showAgreementBracket) || this.selectedFill)) {
+    // 11a. Trade Brackets (automatic session brackets respect tradeBrackets; selectedFill from Lab/Ledger ALWAYS renders)
+    if (activeFrame && (this.layers.tradeBrackets || this.selectedFill)) {
       const curTime = activeFrame.bar[0];
       const minVisTime = frames[firstIdx].bar[0];
       const visibleFills = [];
-      if (this.layers.agreements && this.visualOpts.showAgreementBracket) {
+      if (this.layers.tradeBrackets) {
         for (let k = (this.session.fills || []).length - 1; k >= 0; k--) {
           const cand = this.session.fills[k];
           if (cand.signalTime <= curTime && cand.exitTime >= minVisTime) {
@@ -1586,7 +2146,7 @@ class BrainFootprintChart {
     }
 
     // 11b. CVDDivergencePro Price Chart Dots (ShowPriceDots = true, Tier >= 2)
-    if (this.layers.cvdPanel && this.cvdVisualOpts.showPriceDots && cvdState?.priceDots?.length) {
+    if (this.layers.cvdPriceDots && cvdState?.priceDots?.length) {
       for (const d of cvdState.priceDots) {
         if (d.bar < firstIdx || d.bar > activeIdx) continue;
         if (!inRange(d.price)) continue;
@@ -1602,9 +2162,51 @@ class BrainFootprintChart {
       }
     }
 
-    // 11c. Custom Chart Signals (from Chart Signal Creator)
+    // 11c. Custom Chart Signals (shares vertical stacker so custom & built-in signals never overlap)
     if (this.layers.customSignals && this.customSignalDefs.length) {
-      this._drawCustomSignals(ctx, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange);
+      this._drawCustomSignals(ctx, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange, signalStacker);
+    }
+
+    // 11d. User Chart Drawings (TradingView / NT8 Interactive Drawing Suite)
+    if (this.layers.drawings && this.drawings) {
+      this.drawings.render(ctx, this._layout, { xOf, yOf, pOf, inRange, yMin, yMax, ySpan });
+    }
+
+    // 11e. Horizontal Price Alerts
+    if (this.priceAlerts.length) {
+      this._drawPriceAlerts(ctx, plotLeft, plotRight, yOf, inRange);
+    }
+
+    // 11f. Click-on-Chart Bar Replay Scissor Cut Guide
+    if (this.replayCutMode && this.hoverX != null && this.hoverX >= plotLeft && this.hoverX <= plotRight) {
+      const cutIdx = Math.max(0, Math.min(frames.length - 1, Math.round(this.rightEdgeIndex - (plotRight - this.hoverX) / Math.max(1, this.barWidth))));
+      const cutX = xOf(cutIdx);
+      ctx.save();
+      ctx.fillStyle = 'rgba(10, 14, 22, 0.56)';
+      ctx.fillRect(cutX, plotTop, Math.max(0, plotRight - cutX), plotH);
+      ctx.strokeStyle = this.theme.accent || '#2962ff';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(cutX, plotTop);
+      ctx.lineTo(cutX, plotBottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const cutFrame = frames[cutIdx];
+      const cutTxt = `Replay from ${cutFrame ? this.fmtTime(cutFrame.bar[0]) : '#' + cutIdx}`;
+      ctx.font = `600 11px ${this.theme.fontMono}`;
+      const bw = ctx.measureText(cutTxt).width + 16;
+      const bx = Math.max(plotLeft + 6, Math.min(plotRight - bw - 6, cutX - bw / 2));
+      const by = plotTop + 14;
+      ctx.fillStyle = this.theme.accent || '#2962ff';
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, 22, 4);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(cutTxt, bx + bw / 2, by + 11);
+      ctx.restore();
     }
 
     ctx.restore(); // End price plot clip
@@ -1629,60 +2231,80 @@ class BrainFootprintChart {
       this._drawDomLadder(ctx, plotRight, priceAxisLeft, plotTop, plotBottom, yOf, inRange);
     }
 
-    // 14. Last Price Tag on Right Axis
+    // 13c. Drawing Price Tags & Price Alert Tags on Right Y-Axis
+    if (this.layers.drawings && this.drawings) {
+      this.drawings.renderAxisTags(ctx, this._layout, { xOf, yOf, pOf, inRange, yMin, yMax, ySpan });
+    }
+    if (this.priceAlerts.length) {
+      this._drawPriceAlertAxisTags(ctx, priceAxisLeft, priceAxisW, plotTop, plotBottom, yOf, inRange);
+    }
+
+    // 14. Last Price Tag on Right Axis (Rounded Pill Capsule)
     if (activeFrame) {
       const lastClose = activeFrame.bar[4];
       const ly = yOf(lastClose);
       if (ly >= plotTop && ly <= plotBottom) {
         const isUp = activeFrame.bar[4] >= activeFrame.bar[1];
-        ctx.fillStyle = isUp ? '#1a8b6f' : '#c03936';
-        ctx.fillRect(priceAxisLeft + 1, ly - 9, priceAxisW - 2, 18);
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 11px Cascadia Mono, Consolas, monospace';
-        ctx.textAlign = 'left';
+        const pillBg = this.theme.axisPillBg || (isUp ? this.theme.bull : this.theme.bear);
+        const pillFg = this.theme.axisPillText || '#ffffff';
+        ctx.save();
+        ctx.fillStyle = pillBg;
+        ctx.beginPath();
+        ctx.roundRect(priceAxisLeft + 3, ly - 10, priceAxisW - 6, 20, 9);
+        ctx.fill();
+        ctx.fillStyle = pillFg;
+        ctx.font = `700 10.5px ${this.theme.fontMono}`;
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(lastClose.toFixed(2), priceAxisLeft + 6, ly);
+        ctx.fillText(lastClose.toFixed(2), priceAxisLeft + priceAxisW / 2, ly + 0.5);
+        ctx.restore();
       }
     }
 
     // 15. Crosshair, Synchronized Price/CVD Axis Tags & Hover Candle Delta Tooltip
     const inMainPlot = this.hoverY != null && this.hoverY >= plotTop && this.hoverY < plotBottom;
     const inCvdPlot = cvdH > 0 && this.hoverY != null && this.hoverY >= cvdTop && this.hoverY <= cvdTop + cvdH;
-    if (this.hoverX != null && this.hoverY != null && this.hoverX < plotRight && (inMainPlot || inCvdPlot)) {
+    if (this.hoverX != null && this.hoverY != null && this.hoverX < priceAxisLeft && (inMainPlot || inCvdPlot)) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(160, 190, 225, 0.38)';
+      ctx.strokeStyle = this.theme.crosshair || 'rgba(149, 152, 161, 0.42)';
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(plotLeft, this.hoverY); ctx.lineTo(plotRight, this.hoverY);
-      ctx.moveTo(this.hoverX, plotTop); ctx.lineTo(this.hoverX, H - timeAxisH);
+      ctx.moveTo(plotLeft, this.hoverY); ctx.lineTo(priceAxisLeft, this.hoverY);
+      if (this.hoverX <= plotRight) {
+        ctx.moveTo(this.hoverX, plotTop); ctx.lineTo(this.hoverX, H - timeAxisH);
+      }
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Price or CVD tag on right axis
-      ctx.fillStyle = '#2d4057';
-      ctx.fillRect(priceAxisLeft + 1, this.hoverY - 9, priceAxisW - 2, 18);
-      ctx.fillStyle = '#fff';
-      ctx.font = '11px Cascadia Mono, Consolas, monospace';
-      ctx.textAlign = 'left';
+      // Price or CVD pill tag on right axis
+      ctx.fillStyle = this.theme.tagBg || '#2a2e39';
+      ctx.beginPath();
+      ctx.roundRect(priceAxisLeft + 3, this.hoverY - 10, priceAxisW - 6, 20, 9);
+      ctx.fill();
+      ctx.fillStyle = this.theme.tagText || '#ffffff';
+      ctx.font = `600 10.5px ${this.theme.fontMono}`;
+      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       if (inCvdPlot && this._cvdYRange) {
         const { minVal, maxVal, top: cTop, bottom: cBot } = this._cvdYRange;
         const cvdHoverVal = maxVal - ((this.hoverY - cTop) / Math.max(1, cBot - cTop)) * (maxVal - minVal);
-        ctx.fillText(String(Math.round(cvdHoverVal)), priceAxisLeft + 6, this.hoverY);
+        ctx.fillText(String(Math.round(cvdHoverVal)), priceAxisLeft + priceAxisW / 2, this.hoverY + 0.5);
       } else {
         const hp = pOf(this.hoverY);
-        ctx.fillText(hp.toFixed(2), priceAxisLeft + 6, this.hoverY);
+        ctx.fillText(hp.toFixed(2), priceAxisLeft + priceAxisW / 2, this.hoverY + 0.5);
       }
 
-      // Time tag on bottom axis + Floating Candle Delta & CVD Tooltip
+      // Time tag on bottom axis + Floating Glassmorphic Candle Delta & CVD Tooltip
       if (this.hoverLocalIdx != null && frames[this.hoverLocalIdx]) {
         const hf = frames[this.hoverLocalIdx];
         const tStr = this.fmtTime(hf.bar[0]);
-        const tw = 66;
-        ctx.fillStyle = '#2d4057';
-        ctx.fillRect(this.hoverX - tw / 2, H - timeAxisH + 1, tw, timeAxisH - 2);
-        ctx.fillStyle = '#fff';
+        const tw = 68;
+        ctx.fillStyle = this.theme.tagBg || '#2d4057';
+        ctx.beginPath();
+        ctx.roundRect(this.hoverX - tw / 2, H - timeAxisH + 2, tw, timeAxisH - 4, 7);
+        ctx.fill();
+        ctx.fillStyle = this.theme.tagText || '#ffffff';
         ctx.textAlign = 'center';
         ctx.fillText(tStr, this.hoverX, H - timeAxisH / 2);
 
@@ -1697,27 +2319,28 @@ class BrainFootprintChart {
           ? `CVD O:${Math.round(cvdState.o[hi])} H:${Math.round(cvdState.h[hi])} L:${Math.round(cvdState.l[hi])} C:${Math.round(cvdState.c[hi])} (${cvdDiff >= 0 ? '+' : ''}${cvdDiff})`
           : `C:${Number(hf.bar[4]).toFixed(2)}`;
 
-        ctx.font = 'bold 10.5px Cascadia Mono, Consolas, monospace';
-        const boxW = Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) + 16;
-        const boxH = 34;
+        ctx.font = `600 10.5px ${this.theme.fontMono}`;
+        const boxW = Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) + 20;
+        const boxH = 38;
         const bx = (this.hoverX + 14 + boxW > plotRight) ? Math.max(plotLeft + 4, this.hoverX - boxW - 14) : this.hoverX + 14;
         const by = Math.max(plotTop + 6, Math.min(H - timeAxisH - boxH - 6, this.hoverY - boxH - 10));
 
-        ctx.fillStyle = 'rgba(13, 20, 30, 0.92)';
-        ctx.strokeStyle = barDelta >= 0 ? 'rgba(38, 198, 160, 0.6)' : 'rgba(239, 83, 80, 0.6)';
+        ctx.fillStyle = this.theme.tooltipBg || 'rgba(15, 21, 46, 0.92)';
+        const tipRgb = barDelta >= 0 ? (this.theme.bullRgb || '16, 185, 129') : (this.theme.bearRgb || '244, 63, 94');
+        ctx.strokeStyle = this.theme.tooltipBorder || `rgba(${tipRgb}, 0.50)`;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.roundRect(bx, by, boxW, boxH, 5);
+        ctx.roundRect(bx, by, boxW, boxH, 10);
         ctx.fill();
         ctx.stroke();
 
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        ctx.fillStyle = barDelta >= 0 ? '#66e3c2' : '#ff9d9a';
-        ctx.fillText(line1, bx + 8, by + 5);
-        ctx.fillStyle = '#c5d6ea';
-        ctx.font = '10px Cascadia Mono, Consolas, monospace';
-        ctx.fillText(line2, bx + 8, by + 19);
+        ctx.fillStyle = barDelta >= 0 ? this.theme.bull : this.theme.bear;
+        ctx.fillText(line1, bx + 10, by + 6);
+        ctx.fillStyle = '#d8e2f8';
+        ctx.font = `500 10px ${this.theme.fontMono}`;
+        ctx.fillText(line2, bx + 10, by + 21);
       }
       ctx.restore();
     }
@@ -1894,10 +2517,10 @@ class BrainFootprintChart {
       }
     };
 
-    if (this.visualOpts.useDeepEfforts && this.visualOpts.showEffortZones) drawList(zones.effort, 'effort');
-    if (this.visualOpts.enableAuto50Retest) drawList(zones.retest50, 'retest');
-    if (this.visualOpts.showPersistentZones) drawList(zones.absorption, 'absorption');
-    if (this.visualOpts.showStackedImbalance) drawList(zones.stack, 'stack');
+    if (this.layers.effortZones) drawList(zones.effort, 'effort');
+    if (this.layers.retest50Zones) drawList(zones.retest50, 'retest');
+    if (this.layers.absorptionZones) drawList(zones.absorption, 'absorption');
+    if (this.layers.stackZones) drawList(zones.stack, 'stack');
   }
 
   _drawDomLadder(ctx, domLeft, domRight, plotTop, plotBottom, yOf, inRange) {
@@ -1939,10 +2562,6 @@ class BrainFootprintChart {
     const wallH = Math.max(2.8, Math.min(7.5, pxPerTk * 1.12));
 
     ctx.save();
-    ctx.fillStyle = '#0a0f16';
-    ctx.fillRect(domLeft, plotTop, domW, plotBottom - plotTop);
-    ctx.strokeStyle = '#1e2b3c';
-    ctx.beginPath(); ctx.moveTo(domLeft + 0.5, plotTop); ctx.lineTo(domLeft + 0.5, plotBottom); ctx.stroke();
 
     const upTgt = Number(this.dom?.upTarget) || 0;
     const dnTgt = Number(this.dom?.downTarget) || 0;
@@ -1954,9 +2573,11 @@ class BrainFootprintChart {
         if (this.visualOpts.performanceMode && !isWall && norm < 0.25) continue;
         const bw = 4 + norm * (domW - 8);
         const bh = isWall ? wallH : thinH;
+        const bRgb = this.theme.bullRgb || '16, 185, 129';
+        const sRgb = this.theme.bearRgb || '244, 63, 94';
         ctx.fillStyle = isBid
-          ? (isWall ? 'rgba(75, 255, 195, 0.92)' : (norm >= 0.35 ? 'rgba(32, 225, 150, 0.62)' : 'rgba(30, 185, 130, 0.34)'))
-          : (isWall ? 'rgba(255, 185, 95, 0.92)' : (norm >= 0.35 ? 'rgba(245, 82, 108, 0.62)' : 'rgba(215, 65, 92, 0.34)'));
+          ? (isWall ? `rgba(${bRgb}, 0.88)` : (norm >= 0.35 ? `rgba(${bRgb}, 0.54)` : `rgba(${bRgb}, 0.26)`))
+          : (isWall ? `rgba(${sRgb}, 0.88)` : (norm >= 0.35 ? `rgba(${sRgb}, 0.54)` : `rgba(${sRgb}, 0.26)`));
         ctx.fillRect(domRight - bw - 1, yy - bh * 0.5, bw, bh);
 
         const isPrimary = (!isBid && upTgt > 0 && Math.abs(px - upTgt) < 0.13)
@@ -1977,13 +2598,17 @@ class BrainFootprintChart {
     drawSide(visAsks, false);
     drawSide(visBids, true);
 
-    ctx.font = 'bold 9.5px Cascadia Mono, Consolas, monospace';
+    ctx.font = `700 9.5px ${this.theme.fontMono || 'Cascadia Mono, Consolas, monospace'}`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(4, 7, 16, 0.85)';
+    ctx.shadowBlur = 4;
 
+    const bullLbl = this.theme.bullTop || this.theme.bull || '#afffdc';
+    const bearLbl = this.theme.bearTop || this.theme.bear || '#ffcdaf';
     if (pxPerTk >= 10) {
       for (const c of labelCands) {
-        ctx.fillStyle = c.isBid ? (c.isWall ? '#afffdc' : '#67f0cb') : (c.isWall ? '#ffcdaf' : '#ff9d9a');
+        ctx.fillStyle = c.isBid ? (c.isWall ? '#ffffff' : bullLbl) : (c.isWall ? '#ffffff' : bearLbl);
         ctx.fillText(String(c.v), domRight - 3, c.yy);
       }
     } else {
@@ -1997,12 +2622,67 @@ class BrainFootprintChart {
         if (clash) continue;
         drawnYs.push(c.yy);
         ctx.fillStyle = c.isWall
-          ? (c.isBid ? '#afffdc' : '#ffcdaf')
-          : 'rgba(175, 190, 210, 0.85)';
+          ? '#ffffff'
+          : (c.isBid ? bullLbl : bearLbl);
         ctx.fillText(String(c.v), domRight - 3, c.yy);
       }
     }
     ctx.restore();
+  }
+
+  _drawPriceAlerts(ctx, plotLeft, plotRight, yOf, inRange) {
+    for (const al of this.priceAlerts) {
+      if (!al || !Number.isFinite(al.price) || !inRange(al.price)) continue;
+      const yy = Math.round(yOf(al.price)) + 0.5;
+      const isTriggered = Boolean(al.triggeredAt);
+      const col = isTriggered ? '#787b86' : (al.condition === 'up' ? this.theme.bull : al.condition === 'down' ? this.theme.bear : '#f59e0b');
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = isTriggered ? 1 : 1.25;
+      ctx.setLineDash(isTriggered ? [2, 4] : [6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(plotLeft, yy);
+      ctx.lineTo(plotRight, yy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const dirTag = al.condition === 'up' ? '▲' : al.condition === 'down' ? '▼' : '◆';
+      const lbl = `${dirTag} ${al.label ? al.label + ' · ' : 'ALERT '}${al.price.toFixed(2)}${isTriggered ? ' (HIT)' : ''}`;
+      ctx.font = `600 10px ${this.theme.fontMono}`;
+      const tw = ctx.measureText(lbl).width + 12;
+      const bx = plotRight - tw - 6;
+      const by = yy - 16;
+      ctx.fillStyle = this.theme.tooltipBg || 'rgba(24, 28, 39, 0.96)';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw, 15, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, bx + 6, by + 7.5);
+      ctx.restore();
+    }
+  }
+
+  _drawPriceAlertAxisTags(ctx, priceAxisLeft, priceAxisW, plotTop, plotBottom, yOf, inRange) {
+    for (const al of this.priceAlerts) {
+      if (!al || !al.active || al.triggeredAt || !Number.isFinite(al.price) || !inRange(al.price)) continue;
+      const yy = yOf(al.price);
+      if (yy < plotTop || yy > plotBottom) continue;
+      const col = al.condition === 'up' ? this.theme.bull : al.condition === 'down' ? this.theme.bear : '#f59e0b';
+      ctx.save();
+      ctx.fillStyle = col;
+      ctx.fillRect(priceAxisLeft + 1, yy - 8, priceAxisW - 2, 16);
+      ctx.fillStyle = '#0c1118';
+      ctx.font = `700 10px ${this.theme.fontMono}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(al.price.toFixed(2), priceAxisLeft + 6, yy);
+      ctx.restore();
+    }
   }
 
   _drawGridAndAxes(ctx, W, H, plotLeft, plotRight, priceAxisLeft, plotTop, plotBottom, timeAxisH, yMin, yMax, yOf, xOf, firstIdx, lastIdx, frames) {
@@ -2013,16 +2693,16 @@ class BrainFootprintChart {
     const pStep = steps.find(s => s >= rawStep) || Math.ceil(rawStep / 50) * 50;
     const firstP = Math.ceil(yMin / pStep) * pStep;
 
-    ctx.strokeStyle = '#182230';
+    ctx.strokeStyle = this.theme.gridH || '#1e222d';
     ctx.lineWidth = 1;
-    ctx.font = '11px Cascadia Mono, Consolas, monospace';
+    ctx.font = `11px ${this.theme.fontMono}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
     for (let p = firstP; p <= yMax; p += pStep) {
       const yy = Math.round(yOf(p)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(plotLeft, yy); ctx.lineTo(plotRight, yy); ctx.stroke();
-      ctx.fillStyle = '#7e93ab';
+      ctx.beginPath(); ctx.moveTo(plotLeft, yy); ctx.lineTo(priceAxisLeft, yy); ctx.stroke();
+      ctx.fillStyle = this.theme.axisText || '#787b86';
       ctx.fillText(p.toFixed(2), priceAxisLeft + 6, yy);
     }
 
@@ -2034,14 +2714,14 @@ class BrainFootprintChart {
       if (i < 0 || i >= frames.length) continue;
       const xx = Math.round(xOf(i)) + 0.5;
       if (xx < plotLeft || xx > plotRight) continue;
-      ctx.strokeStyle = '#151e2b';
+      ctx.strokeStyle = this.theme.gridV || '#1b1f2a';
       ctx.beginPath(); ctx.moveTo(xx, plotTop); ctx.lineTo(xx, plotBottom); ctx.stroke();
-      ctx.fillStyle = '#7e93ab';
+      ctx.fillStyle = this.theme.axisText || '#787b86';
       ctx.fillText(this.fmtShortTime(frames[i].bar[0]), xx, H - timeAxisH / 2);
     }
 
     // Axis borders
-    ctx.strokeStyle = '#263344';
+    ctx.strokeStyle = this.theme.axisBorder || '#2a2e39';
     ctx.beginPath();
     ctx.moveTo(priceAxisLeft + 0.5, 0); ctx.lineTo(priceAxisLeft + 0.5, H);
     ctx.moveTo(0, H - timeAxisH + 0.5); ctx.lineTo(W, H - timeAxisH + 0.5);
@@ -2052,49 +2732,504 @@ class BrainFootprintChart {
     const [, o, h, l, c] = f.bar;
     const isUp = c >= o;
     const col = isUp ? this.colors.bull : this.colors.bear;
-    const bw = Math.max(2, Math.floor(this.barWidth * 0.68));
+    const wickCol = isUp ? (this.theme.wickBull || col) : (this.theme.wickBear || col);
+    const bw = Math.max(2.5, Math.min(26, Math.floor(this.barWidth * 0.66)));
     const yO = yOf(o), yC = yOf(c), yH = yOf(h), yL = yOf(l);
+    const xCenter = Math.round(cx) + 0.5;
 
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = wickCol;
+    ctx.lineWidth = 1.2;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(Math.round(cx) + 0.5, yH);
-    ctx.lineTo(Math.round(cx) + 0.5, yL);
+    ctx.moveTo(xCenter, yH);
+    ctx.lineTo(xCenter, yL);
     ctx.stroke();
 
     const bodyTop = Math.min(yO, yC);
-    const bodyH = Math.max(1.5, Math.abs(yC - yO));
-    ctx.fillStyle = col;
-    ctx.fillRect(Math.round(cx - bw / 2), bodyTop, bw, bodyH);
+    const rawH = Math.abs(yC - yO);
+    const bodyH = Math.max(1.5, rawH);
+    const bx = Math.round(cx - bw / 2);
+
+    const topCol = isUp ? this.theme.bullTop : this.theme.bearTop;
+    const botCol = isUp ? this.theme.bullBot : this.theme.bearBot;
+    if (topCol && botCol && bodyH > 2) {
+      const grad = ctx.createLinearGradient(0, bodyTop, 0, bodyTop + bodyH);
+      grad.addColorStop(0, topCol);
+      grad.addColorStop(1, botCol);
+      ctx.fillStyle = grad;
+    } else {
+      ctx.fillStyle = col;
+    }
+
+    const r = (this.theme.roundedCandles && rawH >= 3 && bw >= 5)
+      ? Math.min(bw * 0.14, bodyH * 0.18, 1.8)
+      : 0;
+
+    if (this.theme.candleGlow && !this.visualOpts.performanceMode && bw >= 5) {
+      ctx.save();
+      ctx.shadowColor = isUp ? (this.theme.bullGlow || 'rgba(16, 185, 129, 0.30)') : (this.theme.bearGlow || 'rgba(244, 63, 94, 0.30)');
+      ctx.shadowBlur = 7;
+      if (r >= 0.5) {
+        ctx.beginPath();
+        ctx.roundRect(bx, bodyTop, bw, bodyH, r);
+        ctx.fill();
+      } else {
+        ctx.fillRect(bx, bodyTop, bw, bodyH);
+      }
+      ctx.restore();
+    } else if (r >= 0.5) {
+      ctx.beginPath();
+      ctx.roundRect(bx, bodyTop, bw, bodyH, r);
+      ctx.fill();
+    } else {
+      ctx.fillRect(bx, bodyTop, bw, bodyH);
+    }
   }
 
-  _drawFootprintBar(ctx, f, cx, yOf, pxPerTick) {
+  setFootprintHeatmapPalette(palette) {
+    const valid = ['bookmap', 'grayscale', 'thermal', 'icegold', 'bullbear'];
+    this.visualOpts.fpHeatmapPalette = valid.includes(palette) ? palette : 'bookmap';
+    this.requestDraw();
+  }
+
+  setFootprintHeatmapOpacity(opacity) {
+    const num = Number(opacity);
+    if (!Number.isFinite(num)) return;
+    this.visualOpts.fpHeatmapOpacity = Math.max(0.15, Math.min(1, num));
+    this.requestDraw();
+  }
+
+  setHeatmapOptions(opts = {}) {
+    if (!opts || typeof opts !== 'object') return;
+    if (opts.palette) this.setFootprintHeatmapPalette(opts.palette);
+    if (opts.opacity != null) this.setFootprintHeatmapOpacity(opts.opacity);
+    if (opts.scaleMode === 'auto' || opts.scaleMode === 'fixed') this.visualOpts.hmScaleMode = opts.scaleMode;
+    if (Number.isFinite(Number(opts.upperCutoff))) {
+      this.visualOpts.hmUpperCutoff = Math.max(5, Math.min(500, Math.round(Number(opts.upperCutoff))));
+    }
+    if (Number.isFinite(Number(opts.upperPct))) {
+      this.visualOpts.hmUpperPct = Math.max(80, Math.min(99, Math.round(Number(opts.upperPct))));
+    }
+    if (Number.isFinite(Number(opts.lowerCutoffPct))) {
+      this.visualOpts.hmLowerCutoffPct = Math.max(0, Math.min(75, Math.round(Number(opts.lowerCutoffPct))));
+    }
+    if (Number.isFinite(Number(opts.contrast))) {
+      this.visualOpts.hmContrast = Math.max(0.4, Math.min(3.0, Number(opts.contrast)));
+    }
+    if (Number.isFinite(Number(opts.tickGroup))) {
+      const g = Math.round(Number(opts.tickGroup));
+      this.visualOpts.hmTickGroup = [0, 1, 2, 4].includes(g) ? g : 0;
+    }
+    this.requestDraw();
+  }
+
+  _getHeatmapLut(pal, isBuyDominant = true) {
+    const bRgb = this.theme.bullRgb || '16, 185, 129';
+    const sRgb = this.theme.bearRgb || '244, 63, 94';
+    const key = pal === 'bullbear' ? `${pal}:${isBuyDominant ? bRgb : sRgb}` : pal;
+    const cached = this._hmLutCache.get(key);
+    if (cached) return cached;
+
+    let stops;
+    if (pal === 'grayscale') {
+      stops = [
+        [0.00, 18, 22, 30, 0],
+        [0.08, 44, 52, 66, 72],
+        [0.32, 98, 110, 128, 145],
+        [0.64, 178, 188, 202, 212],
+        [0.88, 232, 238, 246, 240],
+        [1.00, 255, 255, 255, 252],
+      ];
+    } else if (pal === 'thermal') {
+      stops = [
+        [0.00, 18, 16, 48, 0],
+        [0.08, 42, 24, 98, 76],
+        [0.28, 114, 30, 148, 148],
+        [0.52, 204, 38, 92, 198],
+        [0.74, 245, 118, 22, 232],
+        [0.90, 252, 206, 36, 248],
+        [1.00, 255, 252, 214, 255],
+      ];
+    } else if (pal === 'icegold') {
+      stops = [
+        [0.00, 10, 26, 54, 0],
+        [0.08, 14, 66, 116, 78],
+        [0.32, 12, 142, 182, 152],
+        [0.58, 48, 214, 232, 204],
+        [0.82, 248, 198, 28, 238],
+        [1.00, 255, 252, 226, 255],
+      ];
+    } else if (pal === 'bullbear') {
+      const rgbStr = isBuyDominant ? bRgb : sRgb;
+      const [br, bg, bb] = rgbStr.split(',').map(v => Number(v.trim()) || 0);
+      const mix = (a, b, k) => Math.round(a + (b - a) * k);
+      stops = [
+        [0.00, br, bg, bb, 0],
+        [0.10, br, bg, bb, 62],
+        [0.42, br, bg, bb, 150],
+        [0.72, mix(br, 255, 0.25), mix(bg, 255, 0.25), mix(bb, 255, 0.25), 218],
+        [0.92, mix(br, 255, 0.62), mix(bg, 255, 0.62), mix(bb, 255, 0.62), 244],
+        [1.00, 255, 250, 212, 255],
+      ];
+    } else {
+      // 'bookmap' Classic NQ Institutional LUT (Abyssal Navy -> Sapphire -> Teal -> Gold -> Molten Orange -> Crimson -> White Peak)
+      stops = [
+        [0.00, 6, 14, 34, 0],
+        [0.06, 11, 28, 68, 72],
+        [0.24, 26, 72, 142, 146],
+        [0.46, 36, 140, 156, 194],
+        [0.66, 218, 186, 38, 224],
+        [0.83, 236, 98, 16, 242],
+        [0.94, 238, 42, 28, 250],
+        [1.00, 255, 248, 214, 255],
+      ];
+    }
+
+    const lut = new Uint8ClampedArray(256 * 4);
+    for (let i = 0; i < 256; i++) {
+      const x = i / 255;
+      let s0 = stops[0], s1 = stops[stops.length - 1];
+      for (let j = 0; j < stops.length - 1; j++) {
+        if (x <= stops[j + 1][0]) {
+          s0 = stops[j];
+          s1 = stops[j + 1];
+          break;
+        }
+      }
+      const k = (x - s0[0]) / Math.max(0.0001, s1[0] - s0[0]);
+      const o = i * 4;
+      lut[o] = Math.round(s0[1] + (s1[1] - s0[1]) * k);
+      lut[o + 1] = Math.round(s0[2] + (s1[2] - s0[2]) * k);
+      lut[o + 2] = Math.round(s0[3] + (s1[3] - s0[3]) * k);
+      lut[o + 3] = Math.round(s0[4] + (s1[4] - s0[4]) * k);
+    }
+    if (this._hmLutCache.size > 24) this._hmLutCache.clear();
+    this._hmLutCache.set(key, lut);
+    return lut;
+  }
+
+  _mapHeatmapIntensity(vol, lowerCutoff, upperCutoff, contrast) {
+    if (!(vol > lowerCutoff)) return 0;
+    const span = Math.max(1, upperCutoff - lowerCutoff);
+    const u = Math.min(1, (vol - lowerCutoff) / span);
+    const gamma = 1 / Math.max(0.4, Math.min(3.0, Number(contrast) || 1.35));
+    return Math.pow(u, gamma);
+  }
+
+  _bucketDomSnapshot(snap, bucketStep, refClose, maxDistPx, inRange) {
+    // Aggregates raw 0.25-pt NQ ticks into crisp non-overlapping Flowsurface-style price buckets
+    const buckets = new Map(); // bucketId -> { px, vol, bidVol, askVol }
+    const addRows = (rows, isBid) => {
+      if (!rows) return;
+      for (let k = 0; k < rows.length; k++) {
+        const px = rows[k][0], v = rows[k][1];
+        if (!(v > 0) || !inRange(px)) continue;
+        if (refClose > 0 && Math.abs(px - refClose) > maxDistPx) continue;
+        const bidId = Math.round(px / bucketStep);
+        let cur = buckets.get(bidId);
+        if (!cur) {
+          cur = { px: bidId * bucketStep, vol: 0, bidVol: 0, askVol: 0 };
+          buckets.set(bidId, cur);
+        }
+        cur.vol += v;
+        if (isBid) cur.bidVol += v;
+        else cur.askVol += v;
+      }
+    };
+    addRows(snap?.bids, true);
+    addRows(snap?.asks, false);
+    return buckets;
+  }
+
+  _drawLiveL2Heatmap(ctx, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, inRange, plotLeft, plotRight, priceAxisLeft, plotTop, plotBottom, pxPerTick) {
+    const activeFrame = frames[activeIdx];
+    const refClose = activeFrame?.bar?.[4] || 0;
+    const maxDistPx = (Math.max(20, Number(this.visualOpts.heatmapRangeTicks) || 220)) * 0.25;
+
+    // Adaptive Flowsurface-style NQ price tick grouping so zoomed-out heatmaps stay razor-sharp
+    const cfgGroup = Number(this.visualOpts.hmTickGroup) || 0;
+    const bucketTicks = cfgGroup > 0 ? cfgGroup : (pxPerTick >= 2.4 ? 1 : pxPerTick >= 1.2 ? 2 : 4);
+    const bucketStep = 0.25 * bucketTicks;
+    const halfBucket = bucketStep * 0.5;
+
+    // 1. Build continuous touching columns: historical per-bar snapshots + sub-bar live slices + live forward book
+    const halfBar = this.barWidth * 0.5;
+    const colLeftOf = i => Math.floor(xOf(i) - halfBar);
+    const activeKey = this._domBarKey(activeFrame);
+    const columns = []; // { x0, x1, buckets, alphaScale }
+
+    // Look back up to 60 bars before firstIdx so panning preserves seamless carry-forward continuity
+    let carrySnap = null;
+    for (let p = firstIdx - 1; p >= Math.max(0, firstIdx - 60); p--) {
+      const pk = this._domBarKey(frames[p]);
+      const ps = pk ? this.domHistory.get(pk) : null;
+      if (ps) { carrySnap = ps; break; }
+    }
+
+    for (let i = firstIdx; i <= lastIdx; i++) {
+      if (i === activeIdx) continue;
+      const bk = this._domBarKey(frames[i]);
+      const exactSnap = bk ? this.domHistory.get(bk) : null;
+      if (exactSnap) carrySnap = exactSnap;
+      const snap = exactSnap || carrySnap;
+      if (!snap) continue;
+      const bx0 = Math.max(plotLeft, colLeftOf(i));
+      const bx1 = Math.min(priceAxisLeft, colLeftOf(i + 1));
+      if (bx1 <= bx0) continue;
+      const buckets = this._bucketDomSnapshot(snap, bucketStep, refClose, maxDistPx, inRange);
+      if (buckets.size) columns.push({ x0: bx0, x1: bx1, buckets, alphaScale: 0.92 });
+    }
+
+    // Active forming bar: draw high-resolution sub-bar time slices if multiple live updates arrived
+    const actLeft = Math.max(plotLeft, colLeftOf(activeIdx));
+    const actRight = Math.min(priceAxisLeft, colLeftOf(activeIdx + 1));
+    const liveSlicesForBar = activeKey ? this.domLiveSlices.filter(s => s.barKey === activeKey) : [];
+    const liveSnap = (this.dom && ((this.dom.bids?.length || 0) + (this.dom.asks?.length || 0) > 0))
+      ? this.dom
+      : (this._lastValidDom || carrySnap);
+    if (actRight > actLeft) {
+      if (liveSlicesForBar.length > 1 && (actRight - actLeft) >= 6) {
+        const n = liveSlicesForBar.length;
+        const sliceW = (actRight - actLeft) / n;
+        for (let s = 0; s < n; s++) {
+          const sx0 = Math.floor(actLeft + s * sliceW);
+          const sx1 = s === n - 1 ? actRight : Math.floor(actLeft + (s + 1) * sliceW);
+          if (sx1 <= sx0) continue;
+          const buckets = this._bucketDomSnapshot(liveSlicesForBar[s], bucketStep, refClose, maxDistPx, inRange);
+          if (buckets.size) columns.push({ x0: sx0, x1: sx1, buckets, alphaScale: 0.94 });
+        }
+      } else if (liveSnap) {
+        const curBuckets = this._bucketDomSnapshot(liveSnap, bucketStep, refClose, maxDistPx, inRange);
+        if (curBuckets.size) columns.push({ x0: actLeft, x1: actRight, buckets: curBuckets, alphaScale: 0.94 });
+      }
+    }
+
+    // Live forward resting orderbook track (active bar right edge -> priceAxisLeft, straight into DOM)
+    const fwdLeft = Math.max(plotLeft, actRight);
+    const liveBuckets = liveSnap ? this._bucketDomSnapshot(liveSnap, bucketStep, refClose, maxDistPx, inRange) : new Map();
+    if (priceAxisLeft > fwdLeft && liveBuckets.size) {
+      columns.push({ x0: fwdLeft, x1: priceAxisLeft, buckets: liveBuckets, alphaScale: 0.96 });
+    }
+    if (!columns.length) return;
+
+    // 2. Compute Bookmap / open-dom-heatmap Upper & Lower Cutoffs (prevents whale washout & strips NQ noise)
+    let upperCutoff;
+    if (this.visualOpts.hmScaleMode === 'fixed') {
+      upperCutoff = Math.max(5, Number(this.visualOpts.hmUpperCutoff) || 45) * Math.sqrt(bucketTicks);
+    } else {
+      const vols = [];
+      let logSum = 0;
+      for (let c = 0; c < columns.length; c++) {
+        for (const b of columns[c].buckets.values()) {
+          if (b.vol > 0) {
+            vols.push(b.vol);
+            logSum += Math.log(b.vol);
+          }
+        }
+      }
+      if (!vols.length) return;
+      vols.sort((a, b) => a - b);
+      const pct = Math.max(0.80, Math.min(0.99, (Number(this.visualOpts.hmUpperPct) || 96) / 100));
+      const pHigh = vols[Math.min(vols.length - 1, Math.floor(vols.length * pct))];
+      const geoMean = Math.exp(logSum / vols.length);
+      // open-dom-heatmap geometric-mean + percentile hybrid keeps NQ contrast steady across quiet & volatile books
+      upperCutoff = Math.max(pHigh, geoMean * 3.2, 10 * bucketTicks);
+    }
+    const lowerPct = Math.max(0, Math.min(75, Number(this.visualOpts.hmLowerCutoffPct) ?? 22)) / 100;
+    const lowerCutoff = upperCutoff * lowerPct;
+    const contrast = Number(this.visualOpts.hmContrast) || 1.35;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plotLeft, plotTop, Math.max(1, priceAxisLeft - plotLeft), Math.max(1, plotBottom - plotTop));
+    ctx.clip();
+
+    // 3. Render pixel-snapped non-overlapping horizontal cells (zero seam, zero moire)
+    for (let c = 0; c < columns.length; c++) {
+      const col = columns[c];
+      const cw = col.x1 - col.x0;
+      if (cw <= 0) continue;
+      for (const b of col.buckets.values()) {
+        const intensity = this._mapHeatmapIntensity(b.vol, lowerCutoff, upperCutoff, contrast);
+        if (intensity <= 0.01) continue; // Below lower cutoff -> 100% transparent!
+        const yTop = Math.floor(yOf(b.px + halfBucket));
+        const yBot = Math.ceil(yOf(b.px - halfBucket));
+        if (yBot < plotTop || yTop > plotBottom) continue;
+        const bh = Math.max(1, yBot - yTop);
+        const st = this._getFpHeatmapStyle(intensity, b.bidVol >= b.askVol, col.alphaScale);
+        if (st.alpha <= 0.01) continue;
+        ctx.fillStyle = st.bg;
+        ctx.fillRect(col.x0, yTop, cw, bh);
+      }
+    }
+
+    // 4. Crisp Bookmap-style Best Bid / Best Ask spread guide lines from active bar into DOM
+    const bestBid = this.dom?.bids?.[0]?.[0];
+    const bestAsk = this.dom?.asks?.[0]?.[0];
+    if (priceAxisLeft > fwdLeft + 4) {
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      if (bestAsk && inRange(bestAsk)) {
+        const ya = Math.round(yOf(bestAsk)) + 0.5;
+        ctx.strokeStyle = `rgba(${this.theme.bearRgb || '244, 63, 94'}, 0.55)`;
+        ctx.beginPath(); ctx.moveTo(fwdLeft, ya); ctx.lineTo(priceAxisLeft, ya); ctx.stroke();
+      }
+      if (bestBid && inRange(bestBid)) {
+        const yb = Math.round(yOf(bestBid)) + 0.5;
+        ctx.strokeStyle = `rgba(${this.theme.bullRgb || '16, 185, 129'}, 0.55)`;
+        ctx.beginPath(); ctx.moveTo(fwdLeft, yb); ctx.lineTo(priceAxisLeft, yb); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+  }
+
+  _drawCandleVolumeHeatmap(ctx, f, cx, yOf, pxPerTick, fpHeatScale) {
+    const fp = f.footprint;
+    const [, o, h, l, c, vol, delta] = f.bar;
+    const halfW = Math.max(3, Math.floor(this.barWidth * 0.46));
+    const x0 = Math.round(cx - halfW);
+    const w = Math.max(4, halfW * 2);
+    const lowerPct = Math.max(0, Math.min(75, Number(this.visualOpts.hmLowerCutoffPct) ?? 22)) / 100;
+    const contrast = Number(this.visualOpts.hmContrast) || 1.35;
+    if (fp && fp.length) {
+      const upper = Math.max(1, fpHeatScale.p95);
+      const lower = upper * lowerPct;
+      const tickToPrice = t => t < 2000 ? l + t * 0.25 : t * 0.25;
+      for (let i = 0; i < fp.length; i++) {
+        const [tick, bid, unclass, ask] = fp[i];
+        const tot = bid + unclass + ask;
+        if (!(tot > lower)) continue;
+        const px = tickToPrice(tick);
+        const yTop = Math.floor(yOf(px + 0.125));
+        const yBot = Math.ceil(yOf(px - 0.125));
+        const intensity = this._mapHeatmapIntensity(tot, lower, upper, contrast);
+        if (intensity <= 0.01) continue;
+        const st = this._getFpHeatmapStyle(intensity, ask >= bid, 0.58);
+        if (st.alpha <= 0.01) continue;
+        ctx.fillStyle = st.bg;
+        ctx.fillRect(x0, yTop, w, Math.max(1, yBot - yTop));
+      }
+    } else if (vol > 0 && fpHeatScale.barVolP95 > 0) {
+      const upper = fpHeatScale.barVolP95;
+      const lower = upper * lowerPct;
+      const intensity = this._mapHeatmapIntensity(vol, lower, upper, contrast);
+      if (intensity <= 0.01) return;
+      const st = this._getFpHeatmapStyle(intensity, (delta ?? (c - o)) >= 0, 0.55);
+      const yTop = Math.floor(yOf(h));
+      const yBot = Math.ceil(yOf(l));
+      ctx.fillStyle = st.bg;
+      ctx.fillRect(x0, yTop, w, Math.max(2, yBot - yTop));
+    }
+  }
+
+  _computeVisibleFpScale(frames, firstIdx, lastIdx) {
+    const vols = [];
+    const barVols = [];
+    let maxVol = 1;
+    for (let i = firstIdx; i <= lastIdx; i++) {
+      const bv = frames[i]?.bar?.[5] || 0;
+      if (bv > 0) barVols.push(bv);
+      const fp = frames[i]?.footprint;
+      if (!fp || !fp.length) continue;
+      for (let j = 0; j < fp.length; j++) {
+        const r = fp[j];
+        const tot = r[1] + r[2] + r[3];
+        if (tot > 0) {
+          vols.push(tot);
+          if (tot > maxVol) maxVol = tot;
+        }
+      }
+    }
+    let barVolP95 = 1;
+    if (barVols.length) {
+      barVols.sort((a, b) => a - b);
+      barVolP95 = Math.max(1, barVols[Math.min(barVols.length - 1, Math.floor(barVols.length * 0.92))]);
+    }
+    if (!vols.length) return { p95: 1, maxVol: 1, barVolP95 };
+    vols.sort((a, b) => a - b);
+    const pct = Math.max(0.80, Math.min(0.99, (Number(this.visualOpts.hmUpperPct) || 96) / 100));
+    const p95 = Math.max(1, vols[Math.min(vols.length - 1, Math.floor(vols.length * pct))]);
+    return { p95, maxVol, barVolP95 };
+  }
+
+  _getFpHeatmapStyle(intensity, isBuyDominant, alphaScale = 1) {
+    const t = Math.max(0, Math.min(1, intensity));
+    const pal = this.visualOpts.fpHeatmapPalette || 'bookmap';
+    const lut = this._getHeatmapLut(pal, isBuyDominant);
+    const idx = Math.min(255, Math.max(0, Math.round(t * 255))) * 4;
+    const r = lut[idx], g = lut[idx + 1], b = lut[idx + 2], rawA = lut[idx + 3] / 255;
+
+    const opMul = Math.max(0.15, Math.min(1, Number(this.visualOpts.fpHeatmapOpacity) || 0.85)) * Math.max(0.1, Number(alphaScale) || 1);
+    const effAlpha = +(Math.min(0.98, rawA * opMul)).toFixed(3);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const isBright = effAlpha >= 0.56 && lum >= 0.56;
+    const isMajorNode = t >= 0.82;
+    const borderAlpha = +(Math.max(0.28, Math.min(0.92, 0.85 * opMul))).toFixed(2);
+    const border = isMajorNode
+      ? (pal === 'grayscale' ? `rgba(255, 255, 255, ${borderAlpha})` : `rgba(255, 245, 196, ${borderAlpha})`)
+      : null;
+
+    return {
+      bg: `rgba(${r}, ${g}, ${b}, ${effAlpha})`,
+      alpha: effAlpha,
+      border,
+      isBright,
+      isMajorNode,
+    };
+  }
+
+  _drawFootprintBar(ctx, f, cx, yOf, pxPerTick, fpMode = 'footprint', fpHeatScale = null) {
     const [, o, h, l, c] = f.bar;
     const isUp = c >= o;
     const col = isUp ? this.colors.bull : this.colors.bear;
+    const topCol = isUp ? this.theme.bullTop : this.theme.bearTop;
+    const botCol = isUp ? this.theme.bullBot : this.theme.bearBot;
     const fp = f.footprint || [];
     const halfW = (this.barWidth - 4) / 2;
     const spineX = cx - halfW + 2;
 
-    // Candle spine on left edge of cluster (NinjaTrader Volumetric style)
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1.5;
+    // Candle spine on left edge of cluster (crisp top/bottom for clear Open/Close)
+    ctx.strokeStyle = isUp ? (this.theme.wickBull || col) : (this.theme.wickBear || col);
+    ctx.lineWidth = 1.4;
+    ctx.lineCap = 'butt';
     ctx.beginPath();
     ctx.moveTo(spineX, yOf(h)); ctx.lineTo(spineX, yOf(l));
     ctx.stroke();
-    ctx.fillStyle = col;
+
     const yO = yOf(o), yC = yOf(c);
-    ctx.fillRect(spineX - 2, Math.min(yO, yC), 4, Math.max(2, Math.abs(yC - yO)));
+    const spTop = Math.min(yO, yC);
+    const spRawH = Math.abs(yC - yO);
+    const spH = Math.max(1.5, spRawH);
+    if (topCol && botCol) {
+      const sg = ctx.createLinearGradient(0, spTop, 0, spTop + spH);
+      sg.addColorStop(0, topCol);
+      sg.addColorStop(1, botCol);
+      ctx.fillStyle = sg;
+    } else {
+      ctx.fillStyle = col;
+    }
+    const spR = spRawH >= 3 ? Math.min(0.8, spH * 0.16) : 0;
+    if (spR >= 0.4) {
+      ctx.beginPath();
+      ctx.roundRect(spineX - 2.2, spTop, 4.4, spH, spR);
+      ctx.fill();
+    } else {
+      ctx.fillRect(spineX - 2.2, spTop, 4.4, spH);
+    }
 
     if (!fp.length) return;
 
-    // Compute max level volume & POC tick
-    let maxLvl = 1, pocTick = fp[0][0];
+    // Compute max level volume, max abs delta & POC tick
+    let maxLvl = 1, maxAbsDelta = 1, pocTick = fp[0][0];
     const byTick = new Map();
     for (const row of fp) {
       const tot = row[1] + row[2] + row[3];
+      const absD = Math.abs(row[3] - row[1]);
       byTick.set(row[0], row);
       if (tot > maxLvl) { maxLvl = tot; pocTick = row[0]; }
+      if (absD > maxAbsDelta) maxAbsDelta = absD;
     }
 
     const rowH = Math.max(2, pxPerTick - 0.5);
@@ -2102,9 +3237,10 @@ class BrainFootprintChart {
     const cellLeft = spineX + 4;
     const cellW = Math.max(10, (cx + halfW) - cellLeft);
     const midX = cellLeft + cellW / 2;
+    const heatOn = Boolean(fpHeatScale);
 
     if (showText) {
-      ctx.font = `${Math.min(11, Math.floor(pxPerTick * 0.78))}px Cascadia Mono, Consolas, monospace`;
+      ctx.font = `${heatOn ? '600 ' : ''}${Math.min(11, Math.floor(pxPerTick * 0.78))}px ${this.theme.fontMono}`;
       ctx.textBaseline = 'middle';
     }
 
@@ -2116,48 +3252,154 @@ class BrainFootprintChart {
       const tot = bid + unclass + ask;
       const ratio = tot / maxLvl;
       const delta = ask - bid;
+      const isPoc = tick === pocTick;
 
-      // Volume heat fill
-      ctx.fillStyle = delta >= 0
-        ? `rgba(38, 198, 160, ${(0.08 + ratio * 0.34).toFixed(2)})`
-        : `rgba(239, 83, 80, ${(0.08 + ratio * 0.34).toFixed(2)})`;
-      ctx.fillRect(cellLeft, yy - rowH / 2, cellW, rowH);
-
-      // POC gold border
-      if (tick === pocTick) {
-        ctx.strokeStyle = '#ffd166';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(cellLeft + 0.5, yy - rowH / 2 + 0.5, cellW - 1, Math.max(2, rowH - 1));
+      // Check 300% diagonal imbalance
+      let askImb = false, bidImb = false;
+      if (this.layers.imbalance || fpMode === 'clusters') {
+        const below = byTick.get(tick - 1);
+        const above = byTick.get(tick + 1);
+        if (ask >= 12 && (!below || ask >= Math.max(1, below[1]) * 3)) askImb = true;
+        if (bid >= 12 && (!above || bid >= Math.max(1, above[3]) * 3)) bidImb = true;
       }
 
-      if (showText) {
-        // Check 300% diagonal imbalance (Ask at tick vs Bid at tick-1; Bid at tick vs Ask at tick+1)
-        let askImb = false, bidImb = false;
-        if (this.layers.imbalance) {
-          const below = byTick.get(tick - 1);
-          const above = byTick.get(tick + 1);
-          if (ask >= 12 && (!below || ask >= Math.max(1, below[1]) * 3)) askImb = true;
-          if (bid >= 12 && (!above || bid >= Math.max(1, above[3]) * 3)) bidImb = true;
+      const bRgb = this.theme.bullRgb || '16, 185, 129';
+      const sRgb = this.theme.bearRgb || '244, 63, 94';
+
+      // Optional High-Contrast Volume Heatmap Overlay (Bookmap-style Lower Cutoff + Contrast Gamma)
+      let heat = null;
+      if (heatOn) {
+        const lowerPct = Math.max(0, Math.min(75, Number(this.visualOpts.hmLowerCutoffPct) ?? 22)) / 100;
+        const contrast = Number(this.visualOpts.hmContrast) || 1.35;
+        const upper = Math.max(1, fpHeatScale.p95);
+        const lower = upper * lowerPct;
+        const blendedVol = tot * 0.78 + (ratio * upper) * 0.22;
+        const intensity = this._mapHeatmapIntensity(blendedVol, lower, upper, contrast);
+        if (intensity > 0.01) {
+          const st = this._getFpHeatmapStyle(intensity, delta >= 0);
+          if (st.alpha > 0.01) {
+            heat = st;
+            ctx.fillStyle = heat.bg;
+            ctx.fillRect(cellLeft, yy - rowH / 2, cellW, rowH);
+          }
+        }
+      }
+
+      if (fpMode === 'delta') {
+        const dRatio = Math.abs(delta) / maxAbsDelta;
+        const barW = Math.max(2, (cellW * 0.5) * dRatio);
+        ctx.fillStyle = delta >= 0
+          ? `rgba(${bRgb}, ${((heat ? 0.16 : 0.22) + dRatio * (heat ? 0.36 : 0.52)).toFixed(2)})`
+          : `rgba(${sRgb}, ${((heat ? 0.16 : 0.22) + dRatio * (heat ? 0.36 : 0.52)).toFixed(2)})`;
+        if (delta >= 0) ctx.fillRect(midX, yy - rowH / 2, barW, rowH);
+        else ctx.fillRect(midX - barW, yy - rowH / 2, barW, rowH);
+        if (heat?.isMajorNode || isPoc) {
+          ctx.strokeStyle = heat?.border || '#ffd166';
+          ctx.lineWidth = heat?.isMajorNode ? 1.25 : 1;
+          ctx.strokeRect(cellLeft + 0.5, yy - rowH / 2 + 0.5, cellW - 1, Math.max(2, rowH - 1));
+        }
+        if (showText) {
+          ctx.textAlign = 'center';
+          ctx.fillStyle = heat?.isBright
+            ? '#080c18'
+            : (delta > 0 ? (this.theme.bullTop || this.theme.bull) : delta < 0 ? (this.theme.bearTop || this.theme.bear) : (heat ? '#f1f5f9' : '#8d96a6'));
+          ctx.fillText((delta > 0 ? '+' : '') + delta, midX, yy);
+        }
+      } else if (fpMode === 'volume') {
+        const vw = Math.max(2, cellW * ratio);
+        if (!heat) {
+          ctx.fillStyle = isPoc
+            ? 'rgba(255, 209, 102, 0.42)'
+            : (delta >= 0 ? `rgba(${bRgb}, 0.36)` : `rgba(${sRgb}, 0.36)`);
+          ctx.fillRect(cellLeft, yy - rowH / 2, vw, rowH);
+        } else {
+          // Subtle directional profile edge bar inside heatmap cell
+          ctx.fillStyle = delta >= 0 ? `rgba(${bRgb}, 0.85)` : `rgba(${sRgb}, 0.85)`;
+          ctx.fillRect(cellLeft, yy - rowH / 2, 2.5, rowH);
+        }
+        if (heat?.isMajorNode || isPoc) {
+          ctx.strokeStyle = heat?.border || '#ffd166';
+          ctx.lineWidth = heat?.isMajorNode ? 1.25 : 1;
+          ctx.strokeRect(cellLeft + 0.5, yy - rowH / 2 + 0.5, cellW - 1, Math.max(2, rowH - 1));
+        }
+        if (showText) {
+          ctx.textAlign = 'left';
+          ctx.fillStyle = heat?.isBright ? '#080c18' : (isPoc ? '#ffe28c' : (heat ? '#f1f5f9' : '#d1d4dc'));
+          ctx.fillText(String(tot), cellLeft + (heat ? 5 : 3), yy);
+        }
+      } else if (fpMode === 'clusters') {
+        if (!heat) {
+          if (askImb || bidImb) {
+            ctx.fillStyle = askImb ? `rgba(${bRgb}, 0.44)` : `rgba(${sRgb}, 0.44)`;
+            ctx.fillRect(cellLeft, yy - rowH / 2, cellW, rowH);
+          } else if (isPoc) {
+            ctx.fillStyle = 'rgba(255, 209, 102, 0.16)';
+            ctx.fillRect(cellLeft, yy - rowH / 2, cellW, rowH);
+          } else {
+            ctx.fillStyle = 'rgba(120, 123, 134, 0.07)';
+            ctx.fillRect(cellLeft, yy - rowH / 2, cellW, rowH);
+          }
+        } else if (askImb || bidImb) {
+          ctx.fillStyle = askImb ? `rgba(${bRgb}, 0.90)` : `rgba(${sRgb}, 0.90)`;
+          ctx.fillRect(askImb ? cellLeft + cellW - 2.5 : cellLeft, yy - rowH / 2, 2.5, rowH);
+        }
+        if (heat?.isMajorNode || isPoc) {
+          ctx.strokeStyle = heat?.border || '#ffd166';
+          ctx.lineWidth = heat?.isMajorNode ? 1.3 : 1.1;
+          ctx.strokeRect(cellLeft + 0.5, yy - rowH / 2 + 0.5, cellW - 1, Math.max(2, rowH - 1));
+        }
+        if (showText && (askImb || bidImb || isPoc || heat?.isMajorNode)) {
+          ctx.textAlign = 'right';
+          ctx.fillStyle = heat?.isBright ? '#080c18' : (bidImb ? (this.theme.bearTop || this.theme.bear) : (heat ? '#f1f5f9' : '#9ca3af'));
+          ctx.fillText(String(bid), midX - 2, yy);
+          ctx.textAlign = 'left';
+          ctx.fillStyle = heat?.isBright ? '#080c18' : (askImb ? (this.theme.bullTop || this.theme.bull) : (heat ? '#f1f5f9' : '#9ca3af'));
+          ctx.fillText(String(ask), midX + 3, yy);
+        }
+      } else {
+        // Classic Bid × Ask volumetric footprint
+        if (!heat) {
+          ctx.fillStyle = delta >= 0
+            ? `rgba(${bRgb}, ${(0.08 + ratio * 0.34).toFixed(2)})`
+            : `rgba(${sRgb}, ${(0.08 + ratio * 0.34).toFixed(2)})`;
+          ctx.fillRect(cellLeft, yy - rowH / 2, cellW, rowH);
+        } else {
+          // Thin side bias accent indicator so buy/sell dominance stays readable on thermal heat
+          ctx.fillStyle = delta >= 0 ? `rgba(${bRgb}, 0.85)` : `rgba(${sRgb}, 0.85)`;
+          ctx.fillRect(cellLeft, yy - rowH / 2, 2, rowH);
         }
 
-        ctx.textAlign = 'right';
-        ctx.fillStyle = bidImb ? '#ff9f43' : '#c6d4e3';
-        ctx.fillText(String(bid), midX - 2, yy);
+        if (heat?.isMajorNode || isPoc) {
+          ctx.strokeStyle = heat?.border || '#ffd166';
+          ctx.lineWidth = heat?.isMajorNode ? 1.25 : 1;
+          ctx.strokeRect(cellLeft + 0.5, yy - rowH / 2 + 0.5, cellW - 1, Math.max(2, rowH - 1));
+        }
 
-        ctx.textAlign = 'left';
-        ctx.fillStyle = askImb ? '#38f2d4' : '#c6d4e3';
-        ctx.fillText(String(ask), midX + 3, yy);
+        if (showText) {
+          const baseInk = heat?.isBright ? '#080c18' : (heat ? '#f3f6fc' : '#c6d4e3');
+          ctx.textAlign = 'right';
+          ctx.fillStyle = heat?.isBright
+            ? '#080c18'
+            : (bidImb ? (this.theme.bearTop || this.theme.bear) : baseInk);
+          ctx.fillText(String(bid), midX - 2, yy);
+
+          ctx.textAlign = 'left';
+          ctx.fillStyle = heat?.isBright
+            ? '#080c18'
+            : (askImb ? (this.theme.bullTop || this.theme.bull) : baseInk);
+          ctx.fillText(String(ask), midX + 3, yy);
+        }
       }
     }
   }
 
   _drawDeltaFooter(ctx, frames, firstIdx, lastIdx, xOf, plotLeft, plotRight, top, h) {
-    ctx.fillStyle = '#0f1620';
+    ctx.fillStyle = this.theme.footerBg || '#181c27';
     ctx.fillRect(plotLeft, top, plotRight - plotLeft, h);
-    ctx.strokeStyle = '#223042';
+    ctx.strokeStyle = this.theme.axisBorder || '#2a2e39';
     ctx.beginPath(); ctx.moveTo(plotLeft, top + 0.5); ctx.lineTo(plotRight, top + 0.5); ctx.stroke();
 
-    ctx.font = '10px Cascadia Mono, Consolas, monospace';
+    ctx.font = `10px ${this.theme.fontMono}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let i = firstIdx; i <= lastIdx; i++) {
@@ -2165,17 +3407,17 @@ class BrainFootprintChart {
       const cx = xOf(i);
       if (cx < plotLeft + 10 || cx > plotRight - 10) continue;
       const vol = f.bar[5], delta = f.bar[6];
-      ctx.fillStyle = delta >= 0 ? '#26c6a0' : '#ef5350';
+      ctx.fillStyle = delta >= 0 ? this.theme.bull : this.theme.bear;
       ctx.fillText((delta > 0 ? '+' : '') + delta, cx, top + 8);
-      ctx.fillStyle = '#7e93ab';
+      ctx.fillStyle = this.theme.axisText || '#787b86';
       ctx.fillText(String(vol), cx, top + 20);
     }
   }
 
   _drawDirectionStrip(ctx, frames, firstIdx, lastIdx, xOf, plotLeft, plotRight, top, h) {
-    ctx.fillStyle = '#0e141e';
+    ctx.fillStyle = this.theme.stripBg || '#151924';
     ctx.fillRect(plotLeft, top, plotRight - plotLeft, h);
-    ctx.strokeStyle = '#263344';
+    ctx.strokeStyle = this.theme.axisBorder || '#2a2e39';
     ctx.beginPath(); ctx.moveTo(plotLeft, top + 0.5); ctx.lineTo(plotRight, top + 0.5); ctx.stroke();
 
     const rowH = h / this.stripLabels.length;
@@ -2198,7 +3440,9 @@ class BrainFootprintChart {
       for (let r = 0; r < 7; r++) {
         const raw = dirs[r];
         const side = Array.isArray(raw) ? raw[0] : (typeof raw === 'object' && raw !== null ? (raw.dir ?? 0) : (raw ?? 0));
-        ctx.fillStyle = side === 2 ? '#956a1f' : side > 0 ? '#168762' : side < 0 ? '#a53041' : '#26303e';
+        const bRgb = this.theme.bullRgb || '16, 185, 129';
+        const sRgb = this.theme.bearRgb || '244, 63, 94';
+        ctx.fillStyle = side === 2 ? '#956a1f' : side > 0 ? `rgba(${bRgb}, 0.72)` : side < 0 ? `rgba(${sRgb}, 0.72)` : 'rgba(148, 163, 224, 0.14)';
         ctx.fillRect(cx - bw / 2, top + r * rowH + 0.5, bw, Math.max(2, rowH - 1.2));
       }
       // White ▲/▼ arrow on row 6 (NEXT) when directional
@@ -2669,16 +3913,16 @@ class BrainFootprintChart {
 
     // Panel background & top separator (with resize splitter highlight)
     ctx.save();
-    ctx.fillStyle = '#0a0f16';
+    ctx.fillStyle = this.theme.cvdBg || '#111520';
     ctx.fillRect(0, top, priceAxisLeft, h);
-    ctx.fillStyle = '#0c1118';
+    ctx.fillStyle = this.theme.bg || '#131722';
     ctx.fillRect(priceAxisLeft, top, priceAxisW, h);
-    ctx.strokeStyle = (this.hoverSplitter === 'cvd' || this.dragMode === 'resizeCvd') ? '#3b82f6' : '#263344';
+    ctx.strokeStyle = (this.hoverSplitter === 'cvd' || this.dragMode === 'resizeCvd') ? (this.theme.accent || '#2962ff') : (this.theme.axisBorder || '#2a2e39');
     ctx.lineWidth = (this.hoverSplitter === 'cvd' || this.dragMode === 'resizeCvd') ? 2 : 1;
     ctx.beginPath();
     ctx.moveTo(0, top + 0.5); ctx.lineTo(W, top + 0.5);
     ctx.stroke();
-    ctx.strokeStyle = '#263344';
+    ctx.strokeStyle = this.theme.axisBorder || '#2a2e39';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(priceAxisLeft + 0.5, top); ctx.lineTo(priceAxisLeft + 0.5, bottom);
@@ -2927,8 +4171,8 @@ class BrainFootprintChart {
     ctx.restore();
   }
 
-  _drawCustomSignals(ctx, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange) {
-    const stackOffsets = new Map(); // `${idx}:${side}` -> stack count
+  _drawCustomSignals(ctx, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange, signalStacker = null) {
+    const stackOffsets = new Map(); // fallback if stacker not provided
     const drawStar = (cx, cy, r) => {
       ctx.beginPath();
       for (let k = 0; k < 10; k++) {
@@ -3017,21 +4261,32 @@ class BrainFootprintChart {
           ctx.restore();
         }
 
-        // Marker position (staggered if multiple custom signals fire on same bar)
-        const sk = `${idx}:${m.side}`;
-        const slot = stackOffsets.get(sk) || 0;
-        stackOffsets.set(sk, slot + 1);
+        // Marker position (participates in unified vertical non-overlapping stacker)
         const anchorPrice = isBull ? lo : hi;
         if (!inRange(anchorPrice)) continue;
-        const dirOffset = (baseOffset + slot * 22) * (isBull ? 1 : -1);
-        const my = Math.max(plotTop + 14, Math.min(plotBottom - 14, yOf(anchorPrice) + dirOffset));
+        const side = isBull ? 'below' : 'above';
+        let my;
+        if (signalStacker) {
+          const badgeDim = shape === 'badge'
+            ? this._measurePill(ctx, `${labelText} ${isBull ? '▲' : '▼'}`, { compact: true })
+            : { w: Math.max(12, sizePx * 2), h: Math.max(12, sizePx * 2) };
+          const slot = signalStacker.place(idx, side, badgeDim.w, badgeDim.h);
+          my = slot.cy;
+          if (slot.dist > 22) this._drawMicroLeader(ctx, cx, slot.anchorY, my, slot.side, col, 0.4);
+        } else {
+          const sk = `${idx}:${m.side}`;
+          const slot = stackOffsets.get(sk) || 0;
+          stackOffsets.set(sk, slot + 1);
+          const dirOffset = (baseOffset + slot * 20) * (isBull ? 1 : -1);
+          my = Math.max(plotTop + 14, Math.min(plotBottom - 14, yOf(anchorPrice) + dirOffset));
+        }
 
         ctx.save();
         ctx.fillStyle = col;
         ctx.strokeStyle = '#09111a';
-        ctx.lineWidth = 1.3;
+        ctx.lineWidth = 1.25;
         if (customSym) {
-          ctx.font = `bold ${Math.round(sizePx * 1.6)}px Segoe UI Emoji, Segoe UI, sans-serif`;
+          ctx.font = `bold ${Math.round(sizePx * 1.5)}px Segoe UI Emoji, Segoe UI, sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(customSym, cx, my);
@@ -3047,7 +4302,7 @@ class BrainFootprintChart {
             ctx.lineTo(cx - sizePx * 0.9, my - sizePx * 0.7);
           }
           ctx.closePath();
-          if (shape === 'triangle') { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke(); }
+          if (shape === 'triangle') { ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.stroke(); }
           else { ctx.fill(); ctx.stroke(); }
         } else if (shape === 'diamond') {
           ctx.beginPath();
@@ -3063,7 +4318,7 @@ class BrainFootprintChart {
           ctx.strokeRect(cx - sizePx * 0.75, my - sizePx * 0.75, sizePx * 1.5, sizePx * 1.5);
         } else if (shape === 'cross') {
           ctx.strokeStyle = col;
-          ctx.lineWidth = 2.4;
+          ctx.lineWidth = 2.2;
           ctx.beginPath();
           ctx.moveTo(cx - sizePx, my); ctx.lineTo(cx + sizePx, my);
           ctx.moveTo(cx, my - sizePx); ctx.lineTo(cx, my + sizePx);
@@ -3074,15 +4329,17 @@ class BrainFootprintChart {
           ctx.fill();
           ctx.stroke();
         } else if (shape === 'badge') {
-          this._drawPill(ctx, cx, my, `${labelText} ${isBull ? '▲' : '▼'}`, textCol, col);
+          this._drawPill(ctx, cx, my, `${labelText} ${isBull ? '▲' : '▼'}`, textCol, col, { compact: true, solid: true });
         } else {
           drawStar(cx, my, sizePx);
         }
 
         if (def.showLabel && shape !== 'badge') {
-          const ly = my + (isBull ? sizePx + 10 : -(sizePx + 10));
-          ctx.font = `bold ${fontSize}px Segoe UI, sans-serif`;
-          this._drawPill(ctx, cx, Math.max(plotTop + 10, Math.min(plotBottom - 10, ly)), labelText, textCol, col);
+          const lDim = this._measurePill(ctx, labelText, { compact: true });
+          const ly = signalStacker
+            ? signalStacker.place(idx, side, lDim.w, lDim.h).cy
+            : Math.max(plotTop + 10, Math.min(plotBottom - 10, my + (isBull ? sizePx + 10 : -(sizePx + 10))));
+          this._drawPill(ctx, cx, ly, labelText, textCol, col, { compact: true, solid: true });
         }
         ctx.restore();
       }
@@ -3090,7 +4347,10 @@ class BrainFootprintChart {
   }
 
   _hexWithAlpha(hex, alpha) {
-    const h = String(hex || '#00f5d4').replace('#', '');
+    const raw = String(hex || '#00f5d4').trim();
+    if (raw.startsWith('rgb(')) return raw.replace('rgb(', 'rgba(').replace(')', `, ${alpha})`);
+    let h = raw.replace('#', '');
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
     if (h.length !== 6) return `rgba(0, 245, 212, ${alpha})`;
     const r = parseInt(h.slice(0, 2), 16);
     const g = parseInt(h.slice(2, 4), 16);
@@ -3116,23 +4376,324 @@ class BrainFootprintChart {
     ctx.restore();
   }
 
-  _drawPill(ctx, x, y, text, fg, bg) {
+  _classifyTapeDrive(f) {
+    // Classifies Speed of Tape drive into 4 distinct institutional visual color modes:
+    // 1. Bull Drive (Progress Up)      -> Theme Bull RGB (emerald/mint neon)
+    // 2. Bear Drive (Progress Down)    -> Theme Bear RGB (rose/crimson/violet neon)
+    // 3. Tape Stall (Absorption fight) -> Solar Amber Gold (255, 196, 42)
+    // 4. Two-Way Mixed Churn           -> Electric Ice Cyan (56, 189, 248)
+    const b = f?.bar || [];
+    const o = Number(b[1]) || 0, h = Number(b[2]) || 0, l = Number(b[3]) || 0, c = Number(b[4]) || 0;
+    const vol = Number(b[5]) || 0, delta = Number(b[6]) || 0;
+    let dir = Number(f?.tapeDir) || 0;
+    if (!dir && vol > 0 && Math.abs(delta / vol) >= 0.14) dir = Math.sign(delta);
+    let resp = f?.tapeResponse || null;
+
+    if (!resp || resp === 'Warming up' || resp === 'Unmeasured') {
+      if (dir !== 0) {
+        const progress = dir * (c - o) * 4;
+        const loc = (c - l) / Math.max(0.25, h - l);
+        const closeLoc = dir < 0 ? 1 - loc : loc;
+        if (progress >= 3 && closeLoc >= 0.62) resp = 'Progress';
+        else if (progress <= 1.5 && closeLoc <= 0.58) resp = 'Stall';
+        else resp = dir !== 0 ? 'Drive' : 'Mixed';
+      } else {
+        resp = 'Mixed';
+      }
+    }
+
+    const lightenRgb = rgbStr => {
+      const parts = String(rgbStr || '16, 185, 129').split(',').map(v => Number(v.trim()) || 0);
+      return parts.map(v => Math.min(255, Math.round(v + (255 - v) * 0.52))).join(', ');
+    };
+
+    if (resp === 'Stall') {
+      return { kind: 'stall', label: 'Tape Stall', rgb: '255, 194, 42', coreRgb: '255, 244, 196' };
+    }
+    if (dir > 0 && (resp === 'Progress' || resp === 'Drive' || (resp === 'Mixed' && c > o))) {
+      const rgb = this.theme.bullRgb || '16, 185, 129';
+      return { kind: 'bull_drive', label: 'Bull Drive', rgb, coreRgb: lightenRgb(rgb) };
+    }
+    if (dir < 0 && (resp === 'Progress' || resp === 'Drive' || (resp === 'Mixed' && c < o))) {
+      const rgb = this.theme.bearRgb || '244, 63, 94';
+      return { kind: 'bear_drive', label: 'Bear Drive', rgb, coreRgb: lightenRgb(rgb) };
+    }
+    return { kind: 'mixed', label: '2-Way Churn', rgb: '56, 189, 248', coreRgb: '186, 230, 253' };
+  }
+
+  _createSignalStacker(frames, firstIdx, lastIdx, xOf, yOf, plotTop, plotBottom) {
+    const aboveY = new Map();
+    const belowY = new Map();
+    const anchorAbove = new Map();
+    const anchorBelow = new Map();
+    const boxes = []; // { x0, y0, x1, y1 } for cross-bar collision prevention
+
+    for (let i = firstIdx; i <= lastIdx; i++) {
+      const b = frames[i]?.bar;
+      if (!b) continue;
+      const yHi = yOf(b[2]);
+      const yLo = yOf(b[3]);
+      anchorAbove.set(i, yHi - 3);
+      anchorBelow.set(i, yLo + 3);
+      aboveY.set(i, yHi - 7);
+      belowY.set(i, yLo + 7);
+    }
+
+    const overlapsAny = (x0, y0, x1, y1) => {
+      for (let k = boxes.length - 1; k >= 0; k--) {
+        const bx = boxes[k];
+        if (x0 < bx.x1 && x1 > bx.x0 && y0 < bx.y1 && y1 > bx.y0) return true;
+      }
+      return false;
+    };
+
+    return {
+      boxes,
+      reserveBubble(barIdx, cy, radius) {
+        const cx = xOf(barIdx);
+        const pad = 2.5;
+        const x0 = cx - radius - pad, x1 = cx + radius + pad;
+        const y0 = cy - radius - pad, y1 = cy + radius + pad;
+        boxes.push({ x0, y0, x1, y1 });
+        if (aboveY.has(barIdx) && y0 < aboveY.get(barIdx)) aboveY.set(barIdx, y0 - 2);
+        if (belowY.has(barIdx) && y1 > belowY.get(barIdx)) belowY.set(barIdx, y1 + 2);
+      },
+      place(barIdx, side, w, h, opts = {}) {
+        const cx = xOf(barIdx);
+        const gap = (opts.extraGap || 0) + 3.5;
+        const halfW = w * 0.5 + 2.5;
+        const halfH = h * 0.5;
+        const minY = plotTop + halfH + 3;
+        const maxY = plotBottom - halfH - 3;
+        const step = h + 3;
+
+        const trySide = s => {
+          const isAbove = s === 'above';
+          const anchorY = isAbove
+            ? (anchorAbove.get(barIdx) ?? plotTop + 20)
+            : (anchorBelow.get(barIdx) ?? plotBottom - 20);
+          let cy = isAbove
+            ? (aboveY.get(barIdx) ?? anchorY - 6) - halfH
+            : (belowY.get(barIdx) ?? anchorY + 6) + halfH;
+          for (let tries = 0; tries < 24; tries++) {
+            if (cy < minY || cy > maxY) return null;
+            if (!overlapsAny(cx - halfW, cy - halfH - 1.5, cx + halfW, cy + halfH + 1.5)) {
+              return { cy, anchorY, side: s };
+            }
+            cy += isAbove ? -step : step;
+          }
+          return null;
+        };
+
+        // Try preferred side first; if out of vertical room near plot edge, automatically flip to opposite side
+        let chosen = trySide(side) || trySide(side === 'above' ? 'below' : 'above');
+
+        // Last-resort inward vertical scan if both sides reach viewport edges on an extreme candle
+        if (!chosen) {
+          const isAbove = side === 'above';
+          const anchorY = isAbove
+            ? (anchorAbove.get(barIdx) ?? plotTop + 20)
+            : (anchorBelow.get(barIdx) ?? plotBottom - 20);
+          let bestCy = Math.max(minY, Math.min(maxY, anchorY + (isAbove ? -halfH - 6 : halfH + 6)));
+          for (let k = 0; k < 40; k++) {
+            const delta = (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * step;
+            const cand = bestCy + delta;
+            if (cand >= minY && cand <= maxY && !overlapsAny(cx - halfW, cand - halfH - 1.5, cx + halfW, cand + halfH + 1.5)) {
+              bestCy = cand;
+              break;
+            }
+          }
+          chosen = { cy: bestCy, anchorY, side };
+        }
+
+        const { cy, anchorY, side: usedSide } = chosen;
+        boxes.push({ x0: cx - halfW, y0: cy - halfH - 1.5, x1: cx + halfW, y1: cy + halfH + 1.5 });
+        if (usedSide === 'above') aboveY.set(barIdx, Math.min(aboveY.get(barIdx) ?? cy, cy - halfH - gap));
+        else belowY.set(barIdx, Math.max(belowY.get(barIdx) ?? cy, cy + halfH + gap));
+
+        return { cy, anchorY, side: usedSide, dist: Math.abs(cy - anchorY) };
+      }
+    };
+  }
+
+  _drawMicroLeader(ctx, x, anchorY, targetY, side, color, alpha = 0.45) {
+    const endY = side === 'above' ? targetY + 6 : targetY - 6;
+    if (Math.abs(endY - anchorY) < 4) return;
     ctx.save();
-    ctx.font = 'bold 10px Segoe UI, sans-serif';
-    const w = Math.max(36, ctx.measureText(text).width + 12);
-    const h = 16;
-    ctx.fillStyle = bg;
+    ctx.strokeStyle = this._hexWithAlpha(color, alpha);
+    ctx.lineWidth = 0.85;
+    ctx.setLineDash([2, 2]);
     ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(x - w / 2, y - h / 2, w, h, 4);
-    else ctx.rect(x - w / 2, y - h / 2, w, h);
-    ctx.fill();
-    ctx.strokeStyle = fg;
-    ctx.lineWidth = 0.8;
+    ctx.moveTo(Math.round(x) + 0.5, anchorY);
+    ctx.lineTo(Math.round(x) + 0.5, endY);
     ctx.stroke();
-    ctx.fillStyle = fg;
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  _drawVectorArrow(ctx, x, y, isBull, color, glow = true) {
+    ctx.save();
+    if (glow) { ctx.shadowColor = color; ctx.shadowBlur = 5; }
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    if (isBull) {
+      ctx.moveTo(x, y - 3.6);
+      ctx.lineTo(x + 3.8, y + 3.2);
+      ctx.lineTo(x, y + 1.5);
+      ctx.lineTo(x - 3.8, y + 3.2);
+    } else {
+      ctx.moveTo(x, y + 3.6);
+      ctx.lineTo(x + 3.8, y - 3.2);
+      ctx.lineTo(x, y - 1.5);
+      ctx.lineTo(x - 3.8, y - 3.2);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  _drawVectorSweep(ctx, x, y, color, glow = true) {
+    ctx.save();
+    // Tiny subtle circular energy halo + crisp geometric bolt
+    ctx.fillStyle = this._hexWithAlpha(color, 0.16);
+    ctx.beginPath();
+    ctx.arc(x, y, 5.4, 0, Math.PI * 2);
+    ctx.fill();
+    if (glow) { ctx.shadowColor = color; ctx.shadowBlur = 6; }
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x + 0.8, y - 4.4);
+    ctx.lineTo(x - 3.2, y + 0.4);
+    ctx.lineTo(x - 0.3, y + 0.4);
+    ctx.lineTo(x - 1.1, y + 4.4);
+    ctx.lineTo(x + 3.2, y - 0.5);
+    ctx.lineTo(x + 0.3, y - 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  _drawVectorAggSweep(ctx, x, y, isBull, color, glow = true) {
+    ctx.save();
+    if (glow) { ctx.shadowColor = color; ctx.shadowBlur = 5; }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const d = isBull ? -1 : 1;
+    ctx.beginPath();
+    ctx.moveTo(x - 3.6, y - d * 0.5);
+    ctx.lineTo(x, y + d * 3.2);
+    ctx.lineTo(x + 3.6, y - d * 0.5);
+    ctx.moveTo(x - 3.6, y - d * 3.6);
+    ctx.lineTo(x, y + d * 0.1);
+    ctx.lineTo(x + 3.6, y - d * 3.6);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawVectorDiamond(ctx, x, y, color, glow = true) {
+    ctx.save();
+    if (glow) { ctx.shadowColor = color; ctx.shadowBlur = 6; }
+    ctx.fillStyle = 'rgba(8, 12, 24, 0.90)';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.35;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 4.8);
+    ctx.lineTo(x + 4.8, y);
+    ctx.lineTo(x, y + 4.8);
+    ctx.lineTo(x - 4.8, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  _measurePill(ctx, text, opts = {}) {
+    const fontPx = opts.tall ? 9 : 8.2;
+    ctx.save();
+    ctx.font = `700 ${fontPx}px ${this.theme.fontSans}`;
+    const textW = ctx.measureText(String(text || '')).width;
+    ctx.restore();
+    const w = Math.max(opts.tall ? 34 : 22, Math.ceil(textW + (opts.solid ? 9 : 11)));
+    const h = opts.tall ? 14.5 : 12.5;
+    return { w, h, fontPx };
+  }
+
+  _drawPill(ctx, x, y, text, fg, bg, opts = {}) {
+    ctx.save();
+    const { w, h, fontPx } = this._measurePill(ctx, text, opts);
+    const rx = x - w / 2;
+    const ry = y - h / 2;
+    const r = 3;
+    const perf = Boolean(this.visualOpts.performanceMode);
+
+    if (opts.solid && bg) {
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(rx, ry, w, h, r);
+      else ctx.rect(rx, ry, w, h);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+      ctx.fillStyle = fg || '#08121b';
+      ctx.font = `700 ${fontPx}px ${this.theme.fontSans}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(text), x, y + 0.4);
+      ctx.restore();
+      return;
+    }
+
+    // Futuristic compact HUD micro-chip: obsidian glass + sheen + glowing left accent strip
+    const accent = fg || '#38bdf8';
+    const baseFill = bg || 'rgba(9, 14, 26, 0.88)';
+    if (!perf && (opts.star || opts.tall)) {
+      ctx.shadowColor = accent;
+      ctx.shadowBlur = 7;
+    }
+    ctx.fillStyle = baseFill;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(rx, ry, w, h, r);
+    else ctx.rect(rx, ry, w, h);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // Subtle top specular glass sheen
+    const sheen = ctx.createLinearGradient(0, ry, 0, ry + h);
+    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.10)');
+    sheen.addColorStop(0.5, 'rgba(255, 255, 255, 0.02)');
+    sheen.addColorStop(1, 'rgba(0, 0, 0, 0.08)');
+    ctx.fillStyle = sheen;
+    ctx.fill();
+
+    // Crisp luminous left accent bar
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(rx + 1.2, ry + 1.8, 2, h - 3.6, 1);
+    else ctx.rect(rx + 1.2, ry + 1.8, 2, h - 3.6);
+    ctx.fill();
+
+    // Thin razor-sharp luminous border
+    ctx.strokeStyle = this._hexWithAlpha(accent, opts.tall ? 0.78 : 0.48);
+    ctx.lineWidth = opts.tall ? 0.9 : 0.75;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(rx, ry, w, h, r);
+    else ctx.rect(rx, ry, w, h);
+    ctx.stroke();
+
+    // High-contrast crisp label
+    ctx.fillStyle = opts.star ? accent : '#f1f5f9';
+    ctx.font = `700 ${fontPx}px ${this.theme.fontSans}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, x, y + 0.5);
+    ctx.fillText(String(text), x + 1.2, y + 0.4);
     ctx.restore();
   }
 

@@ -309,7 +309,7 @@ class BrainComboLab {
     const payload = this._buildPayload(this.page);
 
     try {
-      const res = await fetch('/api/lab/matrix', {
+      const res = await (window.ofbFetch || fetch)('/api/lab/matrix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -498,7 +498,7 @@ class BrainComboLab {
         stop: row.stop,
         target: row.target
       };
-      const res = await fetch('/api/lab/detail', {
+      const res = await (window.ofbFetch || fetch)('/api/lab/detail', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)

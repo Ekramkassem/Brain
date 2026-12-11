@@ -1,196 +1,692 @@
-﻿<!doctype html>
-<html lang="en">
+<!doctype html>
+<html lang="en" data-theme="voltrex-aurora">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OrderFlow Brain Studio — Standalone NT8 Engine</title>
+  <meta name="description" content="Standalone NinjaTrader 8 OrderFlow Context Brain with interactive 40-Range volumetric footprint charts, Signal Lab, Combination Lab, trade ledger, and live simulator.">
+  <meta property="og:title" content="OrderFlow Brain Studio">
+  <meta property="og:description" content="Standalone NinjaTrader 8 OrderFlow Context Brain with interactive 40-Range volumetric footprint charts, Signal Lab, Combination Lab, trade ledger, and live simulator.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div class="app-shell">
-    <!-- NinjaTrader-style Top Application Bar -->
-    <header class="nt-topbar">
+  <div class="app-shell" id="appShell">
+    <!-- Row 1: Responsive Glassmorphic Top Navigation & Live Status Header -->
+    <header class="nt-topbar" id="appTopbar">
       <div class="nt-brand">
-        <span class="nt-logo">◆</span>
-        <span class="nt-title">OrderFlow Brain Studio</span>
-        <span class="nt-badge">C# NT8 Engine</span>
+        <span class="brand-orb" aria-hidden="true">
+          <svg class="brand-svg" viewBox="0 0 20 20" fill="none">
+            <rect x="2.5" y="5.5" width="3.5" height="9" rx="1.6" fill="var(--bull)"/>
+            <line x1="4.25" y1="2.5" x2="4.25" y2="17.5" stroke="var(--bull)" stroke-width="1.3" stroke-linecap="round"/>
+            <rect x="8.25" y="3.5" width="3.5" height="10" rx="1.6" fill="var(--accent)"/>
+            <line x1="10" y1="1.5" x2="10" y2="16.5" stroke="var(--accent)" stroke-width="1.3" stroke-linecap="round"/>
+            <rect x="14" y="7" width="3.5" height="8" rx="1.6" fill="var(--bear)"/>
+            <line x1="15.75" y1="4" x2="15.75" y2="18.5" stroke="var(--bear)" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="nt-title">OrderFlow</span>
       </div>
 
       <nav class="nt-tabs" role="tablist">
         <button class="nt-tab active" data-tab="chart" role="tab">Chart</button>
         <button class="nt-tab" data-tab="signallab" role="tab">Signal Lab</button>
-        <button class="nt-tab" data-tab="combolab" role="tab">Combination Lab</button>
-        <button class="nt-tab" data-tab="trades" role="tab">Trade Ledger</button>
-        <button class="nt-tab" data-tab="importer" role="tab">Data Import</button>
+        <button class="nt-tab" data-tab="combolab" role="tab">Combo Lab</button>
+        <button class="nt-tab" data-tab="trades" role="tab">Ledger</button>
+        <button class="nt-tab" data-tab="importer" role="tab">Import</button>
       </nav>
 
+      <!-- Top Right Zone -->
       <div class="nt-top-right">
         <div class="live-bbo hidden" id="liveBboTicker">
           <span class="bbo-sym" id="bboSym">NQ</span>
-          <span>B <b id="bboBid" class="neg">—</b></span>
-          <span>A <b id="bboAsk" class="pos">—</b></span>
-          <span>L <b id="bboLast">—</b></span>
-          <span class="muted" id="bboRate">0 t/s</span>
+          <span class="bbo-pair"><span class="bbo-k">B</span> <b id="bboBid" class="neg">—</b></span>
+          <span class="bbo-pair"><span class="bbo-k">A</span> <b id="bboAsk" class="pos">—</b></span>
+          <span class="bbo-pair"><span class="bbo-k">L</span> <b id="bboLast">—</b></span>
+          <span class="muted bbo-rate" id="bboRate">0 t/s</span>
         </div>
-        <button class="nt-btn" id="btnConnections" title="Connect Rithmic / NT8 Live Feed">
-          <span class="dot" id="connDot"></span>
-          <span id="connBtnText">Connections</span>
-        </button>
-        <div class="mode-switch" title="Switch between Live streaming and Backtest replay">
-          <button class="nt-btn seg" id="btnModeLive">● LIVE</button>
-          <button class="nt-btn seg active" id="btnModeBacktest">↺ BACKTEST</button>
-        </div>
-        <div class="status-pill" id="engineStatus">
+
+        <span class="engine-status-inline" id="engineStatus" title="Engine Status">
           <span class="dot ok"></span>
           <span id="engineStatusText">Ready</span>
+        </span>
+
+        <div class="mode-switch" title="Switch between Live streaming and Backtest replay">
+          <button type="button" class="nt-btn seg compact" id="btnModeLive">Live</button>
+          <button type="button" class="nt-btn seg compact active" id="btnModeBacktest">Backtest</button>
         </div>
-        <button class="nt-btn primary" id="btnToggleProps" title="Indicator Properties (Ctrl+I)">
-          ⚙ Indicators <span class="mod-count hidden" id="modCountBadge">0</span>
+
+        <button type="button" class="nt-btn compact feed-btn" id="btnConnections" title="Connect Rithmic / NT8 Live Feed">
+          <span class="dot" id="connDot"></span>
+          <span id="connBtnText">Feed</span>
         </button>
+
+        <button type="button" class="nt-btn compact primary hidden" id="btnToggleProps" title="Indicator Properties (Ctrl+I)">Indicators</button>
       </div>
     </header>
 
-    <!-- Chart Control Toolbar (visible on Chart tab) -->
-    <div class="nt-toolbar" id="chartToolbar">
-      <div class="tb-group backtest-only">
-        <label class="tb-label">Session
-          <select id="selSession" class="nt-select"></select>
-        </label>
-      </div>
-      <span class="tb-instrument" id="tbInstrument">NQ · 40 Range Volumetric</span>
+    <!-- Row 2: Dedicated Responsive Chart Controls Bar (Chart tab only; wraps gracefully with zero overlap) -->
+    <div class="nt-chart-subbar" id="chartToolbar">
+      <div class="chart-subbar-left">
+        <div class="tb-group backtest-only">
+          <select id="selSession" class="nt-select compact session-sel" title="Active Session Date"></select>
+        </div>
 
-      <div class="tb-sep"></div>
-
-      <div class="tb-group" title="Chart Style (M)">
-        <button class="nt-btn seg active" data-style="auto" id="btnStyleAuto">Auto FP</button>
-        <button class="nt-btn seg" data-style="footprint" id="btnStyleFP">Footprint</button>
-        <button class="nt-btn seg" data-style="candles" id="btnStyleCandles">Candles</button>
-      </div>
-
-      <div class="tb-sep live-only"></div>
-
-      <div class="tb-group live-only">
-        <button class="nt-btn primary" id="btnToggleL2" title="Toggle Level 2 DOM Ladder & Depth Processing">L2 DOM: ON</button>
-        <button class="nt-btn" id="btnLiveSnapEnd" title="Follow Latest Live Bar (End)">Follow Live</button>
-      </div>
-
-      <div class="tb-sep backtest-only"></div>
-
-      <!-- Replay Transport -->
-      <div class="tb-group backtest-only">
-        <button class="nt-btn icon" id="btnPlay" title="Play / Pause (Space)">▶</button>
-        <button class="nt-btn icon" id="btnStepBack" title="Step Back (←)">−1</button>
-        <button class="nt-btn icon" id="btnStepFwd" title="Step Forward (→)">+1</button>
-        <select id="selSpeed" class="nt-select compact" title="Replay Speed (bars/sec)">
-          <option value="2">2/s</option>
-          <option value="6" selected>6/s</option>
-          <option value="15">15/s</option>
-          <option value="40">40/s</option>
-        </select>
-        <button class="nt-btn" id="btnLiveEnd" title="Jump to Last Bar (End)">Live End</button>
-      </div>
-
-      <div class="tb-sep"></div>
-
-      <!-- Signal Jump Navigation -->
-      <div class="tb-group">
-        <select id="selJumpType" class="nt-select compact" title="Event type to jump to">
-          <option value="agreement">★ Agreement</option>
-          <option value="deferred">Deferred</option>
-          <option value="earlyAbs">Early Abs</option>
-          <option value="stopRun">Stop Run</option>
-          <option value="retest50">50% Retest</option>
-          <option value="tapeFast">Fast Tape</option>
-          <option value="bos">BOS / CHoCH</option>
-        </select>
-        <button class="nt-btn icon" id="btnPrevEvent" title="Previous Event">⏮</button>
-        <button class="nt-btn icon" id="btnNextEvent" title="Next Event">⏭</button>
-      </div>
-
-      <div class="tb-sep"></div>
-
-      <!-- View Controls -->
-      <div class="tb-group">
-        <button class="nt-btn icon" id="btnZoomOut" title="Zoom Out (−)">−</button>
-        <button class="nt-btn icon" id="btnZoomIn" title="Zoom In (+)">+</button>
-        <button class="nt-btn" id="btnAutoFit" title="Auto-Fit Price Scale (F)">Fit</button>
+        <!-- Footprint & Chart Display Mode Dropdown -->
         <div class="dropdown-wrap">
-          <button class="nt-btn" id="btnLayers">Layers ▾</button>
-          <div class="dropdown-menu hidden" id="layersMenu">
-            <label><input type="checkbox" data-layer="footprint" checked> Footprint Bid×Ask</label>
-            <label><input type="checkbox" data-layer="imbalance" checked> Diagonal Imbalances</label>
-            <label><input type="checkbox" data-layer="zones" checked> Stack / Effort / Abs / Retest Zones</label>
-            <label><input type="checkbox" data-layer="profiles" checked> Volume & Delta Profiles</label>
-            <label><input type="checkbox" data-layer="hvn" checked> ATAS HVN Bands</label>
-            <label><input type="checkbox" data-layer="pocs" checked> POC / VWAP / Virgin POCs</label>
-            <label><input type="checkbox" data-layer="stopProfile" checked> Stop Profile Histogram</label>
-            <label><input type="checkbox" data-layer="dom" checked> Live L2 DOM Ladder</label>
-            <label><input type="checkbox" data-layer="markers" checked> Markers (BOS, Sweep, STOP, RXN)</label>
-            <label><input type="checkbox" data-layer="agreements" checked> Agreement ★ & Trade Brackets</label>
-            <label><input type="checkbox" data-layer="ema" checked> Effort EMA20</label>
-            <label><input type="checkbox" data-layer="strip" checked> 7-Row Brain Direction Strip</label>
-            <label><input type="checkbox" data-layer="cvdPanel" checked> CVD Divergence Candles</label>
-            <label><input type="checkbox" data-layer="hud" checked> Floating Brain HUD</label>
-            <label><input type="checkbox" data-layer="customSignals" checked> Custom Chart Signals</label>
+          <button type="button" class="nt-btn compact" id="btnStyleMenu" title="Footprint &amp; Candle Display Mode (M)">
+            <svg class="ic" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="3" height="10" rx="1.2" stroke="currentColor" stroke-width="1.3"/><rect x="6.5" y="5" width="3" height="8" rx="1.2" stroke="currentColor" stroke-width="1.3"/><rect x="11" y="2" width="3" height="10" rx="1.2" stroke="currentColor" stroke-width="1.3"/></svg>
+            <span id="styleMenuLabel">Auto FP</span>
+            <svg class="ic-caret" viewBox="0 0 10 10" fill="none"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+          <div class="dropdown-menu compact-menu hidden" id="styleMenu">
+            <div class="menu-sec-lbl">Chart &amp; Footprint Mode</div>
+            <button type="button" class="menu-opt active" data-style="auto" id="btnStyleAuto">
+              <span>Auto Footprint</span><span class="menu-sub">Zoom adaptive</span>
+            </button>
+            <button type="button" class="menu-opt" data-style="footprint" id="btnStyleFP">
+              <span>Bid × Ask</span><span class="menu-sub">Imbalances + POC</span>
+            </button>
+            <button type="button" class="menu-opt" data-style="delta" id="btnStyleDelta">
+              <span>Delta Profile</span><span class="menu-sub">Diverging Δ bars</span>
+            </button>
+            <button type="button" class="menu-opt" data-style="volume" id="btnStyleVolume">
+              <span>Volume Profile</span><span class="menu-sub">Tick volume hist</span>
+            </button>
+            <button type="button" class="menu-opt" data-style="clusters" id="btnStyleClusters">
+              <span>Imbalance Clusters</span><span class="menu-sub">300%+ only</span>
+            </button>
+            <button type="button" class="menu-opt" data-style="candles" id="btnStyleCandles">
+              <span>Candles</span><span class="menu-sub">Crisp gradient</span>
+            </button>
+            <div class="menu-sec-lbl">Liquidity Overlay</div>
+            <button type="button" class="menu-opt" id="btnStyleFpHeatmap" title="High-contrast volume heatmap across footprint liquidity nodes">
+              <span>Volume Heatmap</span><span class="menu-sub" id="styleFpHeatState">OFF</span>
+            </button>
+            <div class="style-slider-row dimmed" id="styleFpHeatOpacityRow">
+              <div class="style-slider-hdr">
+                <label for="rngFpHeatOpacity">Heatmap Opacity</label>
+                <span class="mono" id="styleFpHeatOpacityVal">85%</span>
+              </div>
+              <input type="range" id="rngFpHeatOpacity" class="style-range-input" min="15" max="100" step="5" value="85" aria-label="Footprint Volume Heatmap Opacity">
+            </div>
           </div>
         </div>
-        <button class="nt-btn" id="btnSaveWorkspace" title="Save current UI layout, layers, and indicator settings as default across refreshes">💾 Save Default</button>
-        <button class="nt-btn" id="btnChartSignals" title="Create & customize live/historical chart signals from combinations">✨ Signals <span id="chartSigBadge" class="pill info hidden" style="margin-left:4px">0</span></button>
-        <button class="nt-btn" id="btnGoTo" title="Go to Date & Time (Alt+G)">📅 Go To</button>
+
+        <!-- Bookmap / Flowsurface NQ Heatmap Settings Dropdown -->
+        <div class="dropdown-wrap">
+          <button type="button" class="nt-btn compact" id="btnHeatmapMenu" title="NQ L2 &amp; Footprint Heatmap Settings (Cutoffs, Contrast, Tick Grouping &amp; LUT)">
+            <svg class="ic" viewBox="0 0 16 16" fill="none"><rect x="1.75" y="2.5" width="12.5" height="2.6" rx="0.8" fill="currentColor" opacity="0.35"/><rect x="1.75" y="6.7" width="12.5" height="2.6" rx="0.8" fill="currentColor" opacity="0.72"/><rect x="1.75" y="10.9" width="12.5" height="2.6" rx="0.8" fill="currentColor"/></svg>
+            <span>Heatmap</span>
+            <span class="hm-active-dot" id="hmActiveDot" aria-hidden="true"></span>
+            <svg class="ic-caret" viewBox="0 0 10 10" fill="none"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+          <div class="dropdown-menu compact-menu heatmap-menu hidden" id="heatmapMenu">
+            <div class="menu-sec-lbl color-sec-hdr">
+              <span>NQ Orderflow Heatmap</span>
+              <span class="menu-sub mono" id="hmMenuStatus">L2 ON</span>
+            </div>
+
+            <div class="hm-toggle-grid">
+              <label class="hm-toggle-pill" for="chkHmL2" title="Bookmap-style Level 2 resting liquidity trail &amp; forward orderbook">
+                <input type="checkbox" id="chkHmL2" checked>
+                <span>L2 Depth</span>
+              </label>
+              <label class="hm-toggle-pill" for="chkHmFp" title="High-contrast executed volume heatmap across footprint &amp; candle clusters">
+                <input type="checkbox" id="chkHmFp">
+                <span>Footprint Vol</span>
+              </label>
+            </div>
+
+            <div class="menu-sec-lbl">Color Map (256-LUT)</div>
+            <div class="hm-palette-grid" id="hmPaletteGrid">
+              <button type="button" class="color-preset-btn active" data-heat-pal="bookmap" title="Bookmap Classic NQ (Navy → Teal → Gold → Orange → Red → White)">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,#0b1c44,#248c9c,#daba26,#ec6210,#ee2a1c,#fff8d6)"></span>
+                <span>Bookmap</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-heat-pal="grayscale" title="Bookmap Grayscale Luminance (High clarity behind colored candles)">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,#2c3442,#626e80,#b2bcca,#ffffff)"></span>
+                <span>Grayscale</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-heat-pal="thermal" title="Inferno Plasma (Indigo → Magenta → Orange → Gold)">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,#2a1862,#cc265c,#f57616,#fffcd6)"></span>
+                <span>Inferno</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-heat-pal="icegold" title="Ice-Gold Liquidity (Navy → Cyan → Gold)">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,#0e4274,#0c8eb6,#f8c61c,#fffce2)"></span>
+                <span>Ice-Gold</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-heat-pal="bullbear" title="Directional intensity using your Bull / Bear colors">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,var(--bear),#fef08a,var(--bull))"></span>
+                <span>Bull/Bear</span>
+              </button>
+            </div>
+
+            <div class="menu-sec-lbl">Upper Cutoff Mode (Color Memory)</div>
+            <div class="hm-seg-row" id="hmScaleModeRow">
+              <button type="button" class="hm-seg-btn active" id="hmScaleAuto" data-hm-scale="auto" title="Adaptive open-dom-heatmap P96 + geometric-mean cap">Auto (Adaptive)</button>
+              <button type="button" class="hm-seg-btn" id="hmScaleFixed" data-hm-scale="fixed" title="Bookmap fixed contract ceiling (prevents spoof walls washing out NQ levels)">Fixed NQ Cts</button>
+            </div>
+
+            <div class="hm-sliders">
+              <div class="hm-slider-item" id="hmUpperPctRow">
+                <div class="style-slider-hdr">
+                  <label for="rngHmUpperPct">Upper Cutoff Percentile</label>
+                  <span class="mono" id="hmUpperPctVal">96%</span>
+                </div>
+                <input type="range" id="rngHmUpperPct" class="style-range-input" min="80" max="99" step="1" value="96">
+              </div>
+
+              <div class="hm-slider-item hidden" id="hmUpperCtsRow">
+                <div class="style-slider-hdr">
+                  <label for="rngHmUpperCts">Upper Ceiling (Contracts)</label>
+                  <span class="mono" id="hmUpperCtsVal">45 cts</span>
+                </div>
+                <input type="range" id="rngHmUpperCts" class="style-range-input" min="10" max="250" step="5" value="45">
+              </div>
+
+              <div class="hm-slider-item">
+                <div class="style-slider-hdr">
+                  <label for="rngHmLowerPct" title="Filters thin NQ algo noise (1–5 cts) completely transparent">Lower Cutoff (Noise Floor)</label>
+                  <span class="mono" id="hmLowerPctVal">22%</span>
+                </div>
+                <input type="range" id="rngHmLowerPct" class="style-range-input" min="0" max="75" step="2" value="22">
+              </div>
+
+              <div class="hm-slider-item">
+                <div class="style-slider-hdr">
+                  <label for="rngHmContrast" title="Gamma power curve — higher makes mid-sized NQ walls pop cleanly">Contrast / Gamma</label>
+                  <span class="mono" id="hmContrastVal">1.35×</span>
+                </div>
+                <input type="range" id="rngHmContrast" class="style-range-input" min="0.5" max="2.5" step="0.05" value="1.35">
+              </div>
+
+              <div class="hm-slider-item">
+                <div class="style-slider-hdr">
+                  <label for="rngHmOpacity">Heatmap Opacity</label>
+                  <span class="mono" id="hmOpacityVal">85%</span>
+                </div>
+                <input type="range" id="rngHmOpacity" class="style-range-input" min="15" max="100" step="5" value="85">
+              </div>
+            </div>
+
+            <div class="menu-sec-lbl">NQ Price Tick Grouping</div>
+            <div class="hm-chip-row" id="hmTickGroupRow">
+              <button type="button" class="hm-chip-btn active" data-hm-ticks="0" title="Flowsurface adaptive grouping based on vertical zoom">Auto</button>
+              <button type="button" class="hm-chip-btn" data-hm-ticks="1" title="1 Tick (0.25 pt)">0.25</button>
+              <button type="button" class="hm-chip-btn" data-hm-ticks="2" title="2 Ticks (0.50 pt)">0.50</button>
+              <button type="button" class="hm-chip-btn" data-hm-ticks="4" title="4 Ticks (1.00 pt)">1.00</button>
+            </div>
+
+            <div class="menu-sec-lbl">NQ Quick Presets</div>
+            <div class="hm-chip-row" id="hmNqPresets">
+              <button type="button" class="hm-chip-btn" data-hm-preset="nq-rth" title="RTH Regular Session: Fixed 45 ct cap, 22% noise floor, 1.4× contrast">NQ RTH</button>
+              <button type="button" class="hm-chip-btn" data-hm-preset="nq-eth" title="Overnight / Thin Book: Fixed 20 ct cap, 18% noise floor, 1.6× contrast">NQ ETH</button>
+              <button type="button" class="hm-chip-btn" data-hm-preset="adaptive" title="Adaptive Auto P96 + Geometric Mean hybrid">Auto P96</button>
+              <button type="button" class="hm-chip-btn" data-hm-preset="whales" title="Major Liquidity Walls Only: 50% noise cutoff, 1.8× contrast">Whales</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live-Only Quick Controls -->
+        <div class="tb-group live-only">
+          <button type="button" class="nt-btn compact primary" id="btnToggleL2" title="Toggle Level 2 DOM Ladder">L2 DOM: ON</button>
+          <button type="button" class="nt-btn compact" id="btnLiveSnapEnd" title="Follow Latest Live Bar (End)">Follow</button>
+        </div>
+
+        <!-- Granular 45-Layer Visibility Dropdown -->
+        <div class="dropdown-wrap">
+          <button type="button" class="nt-btn compact" id="btnLayers" title="Show / hide every signal, zone, profile &amp; plot on the chart">
+            <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M8 2L14 5.5L8 9L2 5.5L8 2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M2 8.5L8 12L14 8.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 11.5L8 15L14 11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Layers</span>
+            <span class="layers-count" id="layersCount"></span>
+            <svg class="ic-caret" viewBox="0 0 10 10" fill="none"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+          <div class="dropdown-menu layers-menu hidden" id="layersMenu">
+            <div class="layers-menu-hdr">
+              <input type="search" id="layersSearch" class="nt-input layers-search" placeholder="Filter signals &amp; plots..." autocomplete="off">
+              <div class="layers-quick-row">
+                <button type="button" class="nt-btn compact" id="btnLayersAll">Show All</button>
+                <button type="button" class="nt-btn compact" id="btnLayersNone">Hide All</button>
+                <button type="button" class="nt-btn compact" id="btnLayersClean" title="Footprint, VWAP, POC &amp; Drawings only">Clean Price</button>
+              </div>
+            </div>
+            <div class="layers-menu-body" id="layersMenuBody"></div>
+          </div>
+        </div>
+
+        <!-- Bar Replay Dock Toggle -->
+        <button type="button" class="nt-btn compact backtest-only" id="btnToggleReplay" title="Toggle Floating Bar Replay Dock (Shift+R)">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M6.5 4.5L2.5 8L6.5 11.5V4.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M12.5 4.5L8.5 8L12.5 11.5V4.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+          <span>Replay</span>
+        </button>
+
+        <!-- Custom Chart Signals -->
+        <button type="button" class="nt-btn compact" id="btnChartSignals" title="Custom Chart Signals">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M2 10L5.5 6.5L8.5 9.5L14 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="14" cy="4" r="1.4" fill="currentColor"/></svg>
+          <span>Signals</span>
+          <span id="chartSigBadge" class="inline-count hidden">0</span>
+        </button>
       </div>
 
-      <div class="tb-stats" id="tbStats"></div>
+      <div class="chart-subbar-right">
+        <!-- Go To Date & Time -->
+        <button type="button" class="nt-btn icon-only" id="btnGoTo" title="Go To Date &amp; Time (Alt+G)">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><rect x="2.25" y="3.25" width="11.5" height="10.5" rx="2" stroke="currentColor" stroke-width="1.3"/><line x1="2.25" y1="6.75" x2="13.75" y2="6.75" stroke="currentColor" stroke-width="1.2"/><line x1="5.25" y1="1.75" x2="5.25" y2="4.25" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><line x1="10.75" y1="1.75" x2="10.75" y2="4.25" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        </button>
+
+        <!-- PNG Snapshot -->
+        <button type="button" class="nt-btn icon-only" id="btnSnapshot" title="Take PNG Chart Snapshot (Alt+S)">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M2.25 5.25C2.25 4.56 2.81 4 3.5 4H5L6 2.5H10L11 4H12.5C13.19 4 13.75 4.56 13.75 5.25V12C13.75 12.69 13.19 13.25 12.5 13.25H3.5C2.81 13.25 2.25 12.69 2.25 12V5.25Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8.5" r="2.3" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+
+        <!-- Multi-Theme & Platform Bull/Bear Color Switcher -->
+        <div class="dropdown-wrap">
+          <button type="button" class="nt-btn compact theme-colors-btn" id="btnThemeMenu" title="Switch Theme &amp; Customize Bull / Bear Colors">
+            <span class="dual-color-dots" aria-hidden="true">
+              <span class="dc-dot bull" id="tbBullDot"></span>
+              <span class="dc-dot bear" id="tbBearDot"></span>
+            </span>
+            <span>Colors</span>
+            <svg class="ic-caret" viewBox="0 0 10 10" fill="none"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+          <div class="dropdown-menu compact-menu theme-color-menu hidden" id="themeMenu">
+            <div class="menu-sec-lbl">Terminal Theme</div>
+            <button type="button" class="menu-opt active" data-theme-pick="voltrex-aurora">
+              <span class="theme-pick-lbl"><span class="theme-swatch" style="background:linear-gradient(135deg,#0d1430,#7c6cff);border-color:#10b981"></span>Voltrex Aurora</span>
+              <span class="menu-sub">Glass</span>
+            </button>
+            <button type="button" class="menu-opt" data-theme-pick="tv-dark">
+              <span class="theme-pick-lbl"><span class="theme-swatch" style="background:#131722;border-color:#2962ff"></span>TradingView Dark Pro</span>
+              <span class="menu-sub">Slate</span>
+            </button>
+            <button type="button" class="menu-opt" data-theme-pick="atas-obsidian">
+              <span class="theme-pick-lbl"><span class="theme-swatch" style="background:#0b0e14;border-color:#38bdf8"></span>ATAS Obsidian</span>
+              <span class="menu-sub">Cyan</span>
+            </button>
+            <button type="button" class="menu-opt" data-theme-pick="quantower-graphite">
+              <span class="theme-pick-lbl"><span class="theme-swatch" style="background:#141518;border-color:#f59e0b"></span>Quantower Graphite</span>
+              <span class="menu-sub">Amber</span>
+            </button>
+            <button type="button" class="menu-opt" data-theme-pick="exocharts-pitch">
+              <span class="theme-pick-lbl"><span class="theme-swatch" style="background:#05070a;border-color:#00e676"></span>Exocharts Pitch</span>
+              <span class="menu-sub">OLED</span>
+            </button>
+
+            <div class="menu-sec-lbl color-sec-hdr">
+              <span>Buy / Bull &amp; Sell / Bear Colors</span>
+              <button type="button" class="color-reset-link" id="btnResetBullBear" title="Reset to active theme default">Reset</button>
+            </div>
+
+            <div class="color-picker-grid">
+              <label class="color-pick-card" for="pickBullColor">
+                <span class="color-pick-meta">
+                  <span class="color-pick-title">Bull / Buy</span>
+                  <span class="color-pick-hex mono" id="bullHexLabel">#10B981</span>
+                </span>
+                <input type="color" id="pickBullColor" class="color-swatch-input" value="#10b981">
+              </label>
+              <label class="color-pick-card" for="pickBearColor">
+                <span class="color-pick-meta">
+                  <span class="color-pick-title">Bear / Sell</span>
+                  <span class="color-pick-hex mono" id="bearHexLabel">#F43F5E</span>
+                </span>
+                <input type="color" id="pickBearColor" class="color-swatch-input" value="#f43f5e">
+              </label>
+            </div>
+
+            <div class="color-preset-grid" id="bullBearPresets">
+              <button type="button" class="color-preset-btn" data-bull="#10b981" data-bear="#f43f5e" title="Emerald Green / Crimson Red">
+                <span class="preset-dots"><i style="background:#10b981"></i><i style="background:#f43f5e"></i></span>
+                <span>Emerald</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-bull="#089981" data-bear="#f23645" title="TradingView Teal / Red">
+                <span class="preset-dots"><i style="background:#089981"></i><i style="background:#f23645"></i></span>
+                <span>TV Classic</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-bull="#00e676" data-bear="#ff5252" title="Neon Green / Bright Red">
+                <span class="preset-dots"><i style="background:#00e676"></i><i style="background:#ff5252"></i></span>
+                <span>Neon</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-bull="#38bdf8" data-bear="#fb923c" title="Cyan / Orange (Colorblind Friendly)">
+                <span class="preset-dots"><i style="background:#38bdf8"></i><i style="background:#fb923c"></i></span>
+                <span>Cyan/Org</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-bull="#3b82f6" data-bear="#ec4899" title="Royal Blue / Magenta">
+                <span class="preset-dots"><i style="background:#3b82f6"></i><i style="background:#ec4899"></i></span>
+                <span>Blue/Mag</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-bull="#fbbf24" data-bear="#f43f8e" title="Voltrex Gold / Rose">
+                <span class="preset-dots"><i style="background:#fbbf24"></i><i style="background:#f43f8e"></i></span>
+                <span>Gold/Rose</span>
+              </button>
+            </div>
+
+            <div class="menu-sec-lbl color-sec-hdr">
+              <span>Heatmap Color Ramp</span>
+              <span class="menu-sub" id="themeHeatStatus">OFF</span>
+            </div>
+            <div class="color-preset-grid heat-ramp-grid" id="fpHeatmapPaletteRow">
+              <button type="button" class="color-preset-btn active" data-heat-pal="bookmap" title="Bookmap Classic NQ (Navy → Teal → Gold → Orange → Red)">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,#0b1c44,#248c9c,#daba26,#ec6210,#ee2a1c)"></span>
+                <span>Bookmap</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-heat-pal="grayscale" title="Bookmap Grayscale Luminance">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,#2c3442,#626e80,#b2bcca,#ffffff)"></span>
+                <span>Grayscale</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-heat-pal="thermal" title="Inferno Plasma (Indigo → Orange → Gold)">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,#2a1862,#cc265c,#f57616,#fffcd6)"></span>
+                <span>Inferno</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-heat-pal="icegold" title="Ice-Gold (Navy → Cyan → Gold)">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,#0e4274,#0c8eb6,#f8c61c,#fffce2)"></span>
+                <span>Ice-Gold</span>
+              </button>
+              <button type="button" class="color-preset-btn" data-heat-pal="bullbear" title="High-contrast intensity using your Bull / Bear colors">
+                <span class="heat-ramp-swatch" style="background:linear-gradient(90deg,var(--bear),#fef08a,var(--bull))"></span>
+                <span>Bull/Bear</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Command Palette Trigger -->
+        <button type="button" class="nt-btn compact cmd-btn" id="btnCmdPalette" title="Open Command Palette (Ctrl+K)">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.3"/><line x1="10.4" y1="10.4" x2="14" y2="14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <span class="kbd-hint">Ctrl+K</span>
+        </button>
+
+        <!-- Zen Full-Screen Mode -->
+        <button type="button" class="nt-btn icon-only" id="btnZenMode" title="Zen Full-Screen Chart (Shift+F)">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M2.5 6V2.5H6M10 2.5H13.5V6M13.5 10V13.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+
+        <!-- Save Workspace Default -->
+        <button type="button" class="nt-btn icon-only" id="btnSaveWorkspace" title="Save current theme, layers &amp; settings as default">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M3.5 2.5H12.5V14L8 11.2L3.5 14V2.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
     </div>
 
     <!-- Main Workspace Body -->
     <div class="workspace-body">
       <!-- Center Content Area -->
       <main class="main-pane">
-        <!-- TAB 1: CHART -->
+        <!-- TAB 1: FULL-BLEED CHART WORKSPACE -->
         <section class="tab-panel active" id="tab-chart">
-          <div class="chart-stage">
-            <canvas id="brainCanvas"></canvas>
-            <!-- Floating OHLCV Info Strip -->
-            <div class="chart-ohlc" id="chartOhlc">Loading session...</div>
-            <!-- Floating NinjaTrader Brain HUD -->
-            <div class="brain-hud" id="brainHud">
-              <div class="hud-header" id="hudDragHandle">
-                <span class="hud-title">ORDERFLOW CONTEXT BRAIN</span>
-                <span class="hud-regime" id="hudRegime">—</span>
+          <div class="chart-workspace-row">
+            <!-- TradingView-style Left Vertical Drawing Rail -->
+            <aside class="draw-rail" id="drawRail" aria-label="Chart Drawing Tools"></aside>
+            <!-- Category Flyout Popover -->
+            <div class="draw-flyout hidden" id="drawFlyout" role="menu"></div>
+            <!-- Inline Clear-All Confirmation Popover -->
+            <div class="draw-clear-pop hidden" id="drawClearPop">
+              <span>Clear all drawings on this session?</span>
+              <div class="draw-clear-actions">
+                <button type="button" class="nt-btn compact" id="btnDrawClearCancel">Cancel</button>
+                <button type="button" class="nt-btn compact danger" id="btnDrawClearConfirm">Clear All</button>
               </div>
-              <div class="hud-grid" id="hudBody"></div>
             </div>
-            <!-- Recalculating Overlay -->
-            <div class="recalc-overlay hidden" id="recalcOverlay">
-              <div class="spinner"></div>
-              <div id="recalcMessage">Running C# OrderFlowContextBrain Engine...</div>
-            </div>
-          </div>
 
-          <!-- Replay Scrubber (Backtest Only) -->
-          <div class="scrubber-bar backtest-only">
-            <span class="scrub-time" id="scrubCurrentTime">--:--:--</span>
-            <input type="range" id="barScrubber" min="0" max="0" value="0">
-            <span class="scrub-pos" id="scrubPos">0 / 0</span>
-          </div>
+            <div class="chart-stage" id="chartStage">
+              <canvas id="brainCanvas"></canvas>
 
-          <!-- Bottom Collapsible Inspector (Trace + Footprint Table + Session Trades) -->
-          <div class="bottom-dock" id="bottomDock">
-            <div class="dock-tabs">
-              <button class="dock-tab active" data-dock="trace">Bar & Signal Trace</button>
-              <button class="dock-tab" data-dock="footprint">Bar Footprint Table</button>
-              <button class="dock-tab" data-dock="quicktrades">Session Trades (<span id="quickTradeCount">0</span>)</button>
-              <div class="dock-spacer"></div>
-              <button class="nt-btn compact" id="btnToggleDock" title="Expand / Collapse Dock">▾</button>
-            </div>
-            <div class="dock-content" id="dockContent">
-              <div class="dock-pane active" id="dock-trace"></div>
-              <div class="dock-trace-actions" style="padding:4px 10px 6px;display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--border)">
-                <button class="nt-btn compact" id="btnAnalyzeBarInLab" title="Reverse-engineer active bar rules & conditions in Combination Lab">🧬 Analyze Bar in Combination Lab</button>
+              <!-- Compact TradingView-Style On-Chart Legend (Top-Left) -->
+              <div class="chart-legend" id="chartLegend">
+                <div class="legend-main-row">
+                  <span class="legend-sym" id="tbInstrument">NQ · 40R</span>
+                  <span class="chart-ohlc-inline" id="chartOhlc">Loading session...</span>
+                  <span class="legend-quick-tools">
+                    <button type="button" class="legend-mini-btn" id="btnZoomOut" title="Zoom Out (−)">−</button>
+                    <button type="button" class="legend-mini-btn" id="btnZoomIn" title="Zoom In (+)">+</button>
+                    <button type="button" class="legend-mini-btn" id="btnAutoFit" title="Auto-Fit Scale (F)">Fit</button>
+                    <button type="button" class="legend-mini-btn" id="btnToggleFpHeat" title="Toggle High-Contrast Footprint Volume Heatmap">Heat</button>
+                    <button type="button" class="legend-mini-btn" id="btnToggleHudCard" title="Toggle Detailed Brain HUD Overlay">HUD</button>
+                    <button type="button" class="legend-mini-btn" id="btnToggleLegendRows" title="Expand / Collapse Indicator Legend">▾</button>
+                  </span>
+                </div>
+                <div class="legend-rows" id="chartLegendRows"></div>
               </div>
-              <div class="dock-pane" id="dock-footprint"></div>
-              <div class="dock-pane" id="dock-quicktrades"></div>
+
+              <!-- Floating Drawing Style & Trade Action Bar -->
+              <div class="draw-style-bar hidden" id="drawStyleBar"></div>
+
+              <!-- Inline Text Callout Editor -->
+              <div class="draw-text-editor hidden" id="drawTextEditor">
+                <input type="text" id="drawTextInput" class="nt-input" placeholder="Enter chart note..." maxlength="120">
+                <button type="button" class="nt-btn primary compact" id="btnDrawTextSave">Save</button>
+                <button type="button" class="nt-btn compact" id="btnDrawTextCancel">Cancel</button>
+              </div>
+
+              <!-- Floating On-Demand Brain HUD (Hidden by default for full-bleed clarity; toggled via Legend HUD button) -->
+              <div class="brain-hud hidden" id="brainHud">
+                <div class="hud-header" id="hudDragHandle">
+                  <span class="hud-title">OrderFlow Context Brain</span>
+                  <span class="hud-regime" id="hudRegime">—</span>
+                </div>
+                <div class="hud-grid" id="hudBody"></div>
+              </div>
+
+              <!-- Floating Draggable TradingView-Style Bar Replay Dock -->
+              <div class="replay-dock backtest-only hidden" id="replayDock">
+                <div class="replay-drag-grip" id="replayDragHandle" title="Drag Replay Bar">
+                  <svg class="ic" viewBox="0 0 12 16" fill="currentColor"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg>
+                </div>
+                <button type="button" class="nt-btn compact" id="btnReplayCut" title="Click on any bar on the chart to start replay from that bar">
+                  <svg class="ic" viewBox="0 0 16 16" fill="none"><circle cx="4.5" cy="4.5" r="2" stroke="currentColor" stroke-width="1.3"/><circle cx="4.5" cy="11.5" r="2" stroke="currentColor" stroke-width="1.3"/><line x1="6.2" y1="5.7" x2="13.5" y2="11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><line x1="6.2" y1="10.3" x2="13.5" y2="5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                  <span>Cut</span>
+                </button>
+                <div class="rd-sep"></div>
+                <div class="rd-group">
+                  <button type="button" class="nt-btn icon-only" id="btnStepBack" title="Step Back (←)">
+                    <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M10.5 3.5L5.5 8L10.5 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button type="button" class="nt-btn icon-only primary" id="btnPlay" title="Play / Pause (Space)">▶</button>
+                  <button type="button" class="nt-btn icon-only" id="btnStepFwd" title="Step Forward (→)">
+                    <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M5.5 3.5L10.5 8L5.5 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <select id="selSpeed" class="nt-select compact rd-speed" title="Replay Speed">
+                    <option value="1">1/s</option>
+                    <option value="2">2/s</option>
+                    <option value="6" selected>6/s</option>
+                    <option value="15">15/s</option>
+                    <option value="40">40/s</option>
+                  </select>
+                </div>
+                <div class="rd-scrub-wrap">
+                  <span class="scrub-time" id="scrubCurrentTime">--:--:--</span>
+                  <input type="range" id="barScrubber" min="0" max="0" value="0">
+                  <span class="scrub-pos" id="scrubPos">0/0</span>
+                </div>
+                <div class="rd-sep"></div>
+                <div class="rd-group">
+                  <select id="selJumpType" class="nt-select compact rd-jump" title="Event type to jump to">
+                    <option value="agreement">Agreement ★</option>
+                    <option value="deferred">Deferred</option>
+                    <option value="earlyAbs">Early Abs</option>
+                    <option value="stopRun">Stop Run</option>
+                    <option value="retest50">50% Retest</option>
+                    <option value="tapeFast">Fast Tape</option>
+                    <option value="bos">BOS / CHoCH</option>
+                  </select>
+                  <button type="button" class="nt-btn icon-only" id="btnPrevEvent" title="Previous Event">
+                    <svg class="ic" viewBox="0 0 16 16" fill="none"><line x1="4" y1="3.5" x2="4" y2="12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M12 3.5L6.5 8L12 12.5V3.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button type="button" class="nt-btn icon-only" id="btnNextEvent" title="Next Event">
+                    <svg class="ic" viewBox="0 0 16 16" fill="none"><line x1="12" y1="3.5" x2="12" y2="12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M4 3.5L9.5 8L4 12.5V3.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button type="button" class="nt-btn compact" id="btnLiveEnd" title="Jump to Last Bar (End)">End</button>
+                </div>
+                <button type="button" class="nt-btn icon-only" id="btnCloseReplayDock" title="Close Replay Bar">
+                  <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+
+              <!-- Zen Mode Exit Pill (only visible in Zen Full-Screen) -->
+              <button type="button" class="zen-exit-btn hidden" id="btnExitZen" title="Exit Zen Full-Screen (Esc / Shift+F)">
+                Exit Full-Screen
+              </button>
+
+              <!-- Right-Click Canvas Context Menu -->
+              <div class="chart-ctx-menu hidden" id="chartContextMenu" role="menu"></div>
+
+              <!-- Recalculating Overlay -->
+              <div class="recalc-overlay hidden" id="recalcOverlay">
+                <div class="spinner"></div>
+                <div id="recalcMessage">Running C# OrderFlowContextBrain Engine...</div>
+              </div>
             </div>
+
+            <!-- Floating / Pinnable Collapsible Right Panel (Collapsed by default for full-bleed chart) -->
+            <aside class="right-drawer collapsed" id="rightSideDrawer" aria-label="Workspace Panel">
+              <div class="rd-drawer-hdr">
+                <span class="rd-drawer-title" id="rightDrawerTitle">Indicators</span>
+                <div class="rd-drawer-actions">
+                  <button type="button" class="nt-btn icon-only" id="btnPinRightDrawer" title="Pin panel side-by-side / Float over chart">
+                    <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M9.5 2.5L13.5 6.5L11.5 8.5L10.5 7.5L7.5 10.5L8.5 11.5L7 13L4.5 10.5L2.5 13.5L5.5 11.5L3 9L4.5 7.5L5.5 8.5L8.5 5.5L7.5 4.5L9.5 2.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button type="button" class="nt-btn icon-only" id="btnCloseProps" title="Close Panel">
+                    <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- PANE 1: INDICATORS & PROPERTIES (Existing 147 C# NT8 Properties) -->
+              <div class="rail-pane active" id="pane-indicators">
+                <div class="props-drawer-inner" id="propsDrawer">
+                  <div class="props-sub-bar">
+                    <div class="props-title" id="propsTitle">OrderFlowContextBrain</div>
+                    <div class="props-sub" id="propsSub">147 NT8 Properties · Live C# Sync</div>
+                  </div>
+                  <div class="ind-mgr">
+                    <div class="ind-mgr-hdr">
+                      <span class="ind-mgr-lbl">Configured Indicators</span>
+                      <select id="selAddIndicator" class="nt-select compact ind-add-sel" title="Add indicator to chart">
+                        <option value="">+ Add Indicator...</option>
+                      </select>
+                    </div>
+                    <div class="ind-list" id="configuredIndicatorsList"></div>
+                  </div>
+                  <div class="props-controls">
+                    <input type="text" id="propsSearch" class="nt-input" placeholder="Search properties (Imbalance, Tape, Votes)...">
+                    <div class="props-presets-row">
+                      <select id="selPreset" class="nt-select compact" title="Load NinjaTrader .csv Preset"></select>
+                      <button type="button" class="nt-btn compact" id="btnSavePreset" title="Save current settings as .csv">Save CSV</button>
+                      <button type="button" class="nt-btn compact" id="btnResetProps" title="Reset to session defaults">Reset</button>
+                    </div>
+                    <div class="props-apply-row">
+                      <label class="auto-apply-label" title="Automatically recalculate chart after any change">
+                        <input type="checkbox" id="chkAutoApply"> Auto-Apply
+                      </label>
+                      <button type="button" class="nt-btn compact primary" id="btnApplyProps">Apply to Chart</button>
+                    </div>
+                    <div class="props-diff hidden" id="propsDiffBanner"></div>
+                  </div>
+                  <div class="props-body" id="propsBody">
+                    <div class="muted" style="padding:16px">Loading indicator schema...</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 2: OBJECT TREE (Drawings, Alerts & Quick Layers) -->
+              <div class="rail-pane" id="pane-objects">
+                <div class="rail-pane-scroll">
+                  <div class="rail-sec-hdr">
+                    <span>Chart Drawings</span>
+                    <span class="muted mono" id="objDrawCount">0</span>
+                  </div>
+                  <div class="obj-tree-list" id="objectTreeDrawings"></div>
+
+                  <div class="rail-sec-hdr" style="margin-top:12px">
+                    <span>Active Price Alerts</span>
+                    <button type="button" class="nt-btn compact" id="btnObjAddAlert">+ Add</button>
+                  </div>
+                  <div class="obj-tree-list" id="objectTreeAlerts"></div>
+
+                  <div class="rail-sec-hdr" style="margin-top:12px">
+                    <span>Signal &amp; Plot Layers</span>
+                    <button type="button" class="nt-btn compact" id="btnObjOpenLayers">All 45 Layers</button>
+                  </div>
+                  <div class="obj-quick-presets">
+                    <button type="button" class="nt-btn compact" id="btnObjPresetAll">Show All</button>
+                    <button type="button" class="nt-btn compact" id="btnObjPresetClean">Clean Price</button>
+                    <button type="button" class="nt-btn compact" id="btnObjPresetNone">Hide All</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 3: BAR & FOOTPRINT INSPECTOR (Replaces permanent 170px bottom dock) -->
+              <div class="rail-pane" id="pane-inspector">
+                <div class="insp-subtabs">
+                  <button type="button" class="dock-tab active" data-dock="trace">Signal Trace</button>
+                  <button type="button" class="dock-tab" data-dock="footprint">Footprint Ticks</button>
+                  <button type="button" class="nt-btn compact" id="btnAnalyzeBarInLab" title="Reverse-engineer active bar DNA in Combination Lab">Analyze DNA</button>
+                </div>
+                <div class="rail-pane-scroll">
+                  <div class="dock-pane active" id="dock-trace"></div>
+                  <div class="dock-pane" id="dock-footprint"></div>
+                </div>
+              </div>
+
+              <!-- PANE 4: PRICE ALERTS MANAGER -->
+              <div class="rail-pane" id="pane-alerts">
+                <div class="alerts-create-form">
+                  <div class="alerts-form-row">
+                    <input type="number" step="0.25" id="alertPriceInput" class="nt-input mono" placeholder="Price (e.g. 21450.25)">
+                    <select id="alertCondInput" class="nt-select compact">
+                      <option value="cross">Crossing</option>
+                      <option value="up">Crossing Up</option>
+                      <option value="down">Crossing Down</option>
+                    </select>
+                  </div>
+                  <div class="alerts-form-row">
+                    <input type="text" id="alertLabelInput" class="nt-input" placeholder="Note (e.g. vPOC test)" maxlength="40">
+                    <button type="button" class="nt-btn compact primary" id="btnAddAlertSubmit">Add Alert</button>
+                  </div>
+                </div>
+                <div class="rail-pane-scroll">
+                  <div class="rail-sec-hdr">
+                    <span>Session Alerts</span>
+                    <button type="button" class="nt-btn compact" id="btnClearTriggeredAlerts">Clear Hit</button>
+                  </div>
+                  <div class="alerts-list" id="alertsList"></div>
+                </div>
+              </div>
+
+              <!-- PANE 5: SESSION TRADES & STATS -->
+              <div class="rail-pane" id="pane-trades">
+                <div class="session-stats-box" id="tbStats"></div>
+                <div class="rail-pane-scroll">
+                  <div class="dock-pane active" id="dock-quicktrades"></div>
+                </div>
+              </div>
+            </aside>
+
+            <!-- Slim TradingView/Quantower Right Icon Rail (38px) -->
+            <aside class="right-rail" id="rightIconRail" aria-label="Workspace Tools">
+              <button type="button" class="right-rail-btn" data-rail="indicators" title="Indicators &amp; Properties (Ctrl+I)">
+                <svg class="ic" viewBox="0 0 16 16" fill="none"><line x1="2.5" y1="4.5" x2="13.5" y2="4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="6" cy="4.5" r="1.6" fill="var(--bg-panel)" stroke="currentColor" stroke-width="1.3"/><line x1="2.5" y1="8" x2="13.5" y2="8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="10.5" cy="8" r="1.6" fill="var(--bg-panel)" stroke="currentColor" stroke-width="1.3"/><line x1="2.5" y1="11.5" x2="13.5" y2="11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="5.5" cy="11.5" r="1.6" fill="var(--bg-panel)" stroke="currentColor" stroke-width="1.3"/></svg>
+                <span class="rail-badge hidden" id="modCountBadge">0</span>
+              </button>
+              <button type="button" class="right-rail-btn" data-rail="objects" title="Object Tree &amp; Drawings">
+                <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M8 2L14 5.5L8 9L2 5.5L8 2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M2 8.5L8 12L14 8.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 11.5L8 15L14 11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span class="rail-badge hidden" id="objectsCountBadge">0</span>
+              </button>
+              <button type="button" class="right-rail-btn" data-rail="inspector" title="Bar Signal Trace &amp; Footprint Inspector">
+                <svg class="ic" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.3"/><line x1="5" y1="6" x2="11" y2="6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><line x1="5" y1="9" x2="11" y2="9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><line x1="5" y1="11.5" x2="8.5" y2="11.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+              </button>
+              <button type="button" class="right-rail-btn" data-rail="alerts" title="Price Alerts">
+                <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M8 2.25A3.75 3.75 0 0 0 4.25 6V9.2L3 11H13L11.75 9.2V6A3.75 3.75 0 0 0 8 2.25Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.5 11.5A1.5 1.5 0 0 0 9.5 11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                <span class="rail-badge hidden" id="alertsCountBadge">0</span>
+              </button>
+              <button type="button" class="right-rail-btn" data-rail="trades" title="Session Trades &amp; P&amp;L">
+                <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M2.5 12V4M6 12V7M9.5 12V5.5M13 12V2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <span class="rail-badge hidden" id="quickTradeCount">0</span>
+              </button>
+            </aside>
           </div>
         </section>
 
@@ -198,7 +694,7 @@
         <section class="tab-panel lab-scroll" id="tab-signallab">
           <div class="panel-header">
             <div>
-              <h2>Unified Strategy &amp; Combination Lab (All Sessions · Cairo Timeline)</h2>
+              <h2>Strategy &amp; Signal Lab</h2>
               <p class="muted" id="labMatrixStatus">Loading unified multi-day combination engine...</p>
             </div>
             <div class="panel-controls">
@@ -213,75 +709,65 @@
                 <option value="5m">5m Exit</option>
                 <option value="15m" selected>15m Exit</option>
                 <option value="30m">30m Exit</option>
-                <option value="none">SL / TP Only (No Timed Exit)</option>
+                <option value="none">SL / TP Only</option>
               </select>
               <select id="labScope" class="nt-select" title="Comparison Scope">
                 <option value="best" selected>Best SL/TP per Combo</option>
                 <option value="all">All Combos × 182 SL/TP</option>
                 <option value="one">Single Combo × 182 SL/TP</option>
                 <option value="portfolio">Pool by Profit Factor (PF)</option>
-                <option value="favorites">★ My Favorites</option>
+                <option value="favorites">My Favorites</option>
                 <option value="custom">Custom SL / TP</option>
               </select>
-              <input type="text" id="labComboInput" list="labComboDatalist" class="nt-input" style="min-width:210px" value="All accepted" placeholder="Search 1,000+ combos...">
+              <input type="text" id="labComboInput" list="labComboDatalist" class="nt-input" style="min-width:200px" value="All accepted" placeholder="Search 1,000+ combos...">
               <datalist id="labComboDatalist"></datalist>
               <input type="number" id="labCustomStop" class="nt-input lab-num" value="12" min="2" max="100" title="Custom Stop (pts)">
               <input type="number" id="labCustomTarget" class="nt-input lab-num" value="22" min="2" max="150" title="Custom Target (pts)">
-              <button class="nt-btn" id="btnLabRunCustom">Test SL/TP</button>
-              <label class="muted small" style="display:flex;align-items:center;gap:4px">BE% <input type="number" id="labBePct" class="nt-input lab-num" value="0" min="0" max="95" step="5" title="Move SL to Breakeven when price reaches this % of TP (0 = Off)"></label>
-              <label class="muted small" style="display:flex;align-items:center;gap:4px;cursor:pointer" title="On Stop Loss close-through, place opposite limit order at opposite side of signal candle"><input type="checkbox" id="labReverseOnStop"> ↺ Reverse SL</label>
-              <button class="nt-btn primary" id="btnExportReport" title="Export all signals + 5m/15m/30m MFE/MAE CSV to reports/">Export Full CSV Report</button>
+              <button type="button" class="nt-btn" id="btnLabRunCustom">Test SL/TP</button>
+              <label class="muted small inline-ctrl">BE% <input type="number" id="labBePct" class="nt-input lab-num" value="0" min="0" max="95" step="5" title="Move SL to Breakeven at % of TP"></label>
+              <label class="muted small inline-ctrl" title="On Stop Loss close-through, place opposite limit order at opposite side of signal candle"><input type="checkbox" id="labReverseOnStop"> Reverse SL</label>
+              <button type="button" class="nt-btn primary" id="btnExportReport" title="Export all signals + MFE/MAE CSV">Export CSV</button>
               <span class="muted small" id="reportExportStatus"></span>
             </div>
           </div>
 
           <div class="lab-dashboard">
-            <!-- PF-Threshold Portfolio Pooling Controls (visible when Scope = portfolio) -->
+            <!-- PF-Threshold Portfolio Pooling Controls -->
             <div class="card hidden" id="labPortfolioPanel">
               <div class="lab-sel-hdr" style="margin-bottom:8px">
                 <div>
                   <div class="card-title" style="margin:0">PF-Threshold Portfolio Pooling &amp; Shared-Signal Confluence</div>
-                  <div class="muted small">Collects all qualifying combinations above Min PF, deduplicates identical signal sets, and tests unified or strongest-combo exits.</div>
+                  <div class="muted small">Collects qualifying combinations above Min PF, deduplicates identical signal sets, and tests unified or strongest-combo exits.</div>
                 </div>
                 <div class="lab-sel-actions">
-                  <button class="nt-btn primary compact" id="btnRunPortfolio">Run PF Pool</button>
-                  <button class="nt-btn compact" id="btnExportPortfolioJson">Export Pool JSON</button>
+                  <button type="button" class="nt-btn primary compact" id="btnRunPortfolio">Run PF Pool</button>
+                  <button type="button" class="nt-btn compact" id="btnExportPortfolioJson">Export JSON</button>
                 </div>
               </div>
               <div class="lab-port-grid">
-                <label>Min Profit Factor
-                  <input type="number" id="labPortMinPf" class="nt-input lab-num" value="1.5" min="1" step="0.1">
-                </label>
+                <label>Min Profit Factor <input type="number" id="labPortMinPf" class="nt-input lab-num" value="1.5" min="1" step="0.1"></label>
                 <label>Period Calculation
                   <select id="labPortPeriodMode" class="nt-select compact">
                     <option value="selected">Selected Period</option>
                     <option value="merged">Merge Pre-NY + NY</option>
                   </select>
                 </label>
-                <label>Min Trades / Combo
-                  <input type="number" id="labPortMinTrades" class="nt-input lab-num" value="20" min="1" step="1">
-                </label>
+                <label>Min Trades / Combo <input type="number" id="labPortMinTrades" class="nt-input lab-num" value="20" min="1" step="1"></label>
                 <label>Stop &amp; Target Mode
                   <select id="labPortSlTpMode" class="nt-select compact">
                     <option value="fixed">Unified for All Signals</option>
                     <option value="matched">Strongest Matching Combo</option>
                   </select>
                 </label>
-                <label>Unified Stop (pts)
-                  <select id="labPortStop" class="nt-select compact"></select>
-                </label>
-                <label>Unified Target (pts)
-                  <select id="labPortTarget" class="nt-select compact"></select>
-                </label>
+                <label>Unified Stop (pts) <select id="labPortStop" class="nt-select compact"></select></label>
+                <label>Unified Target (pts) <select id="labPortTarget" class="nt-select compact"></select></label>
                 <label>Signal Scope
                   <select id="labPortAgreement" class="nt-select compact">
                     <option value="all">All Qualifying Signals</option>
-                    <option value="shared">★ Shared Signals Only</option>
+                    <option value="shared">Shared Signals Only</option>
                   </select>
                 </label>
-                <label>Min Agreeing Groups
-                  <input type="number" id="labPortMinVotes" class="nt-input lab-num" value="2" min="2" step="1" disabled>
-                </label>
+                <label>Min Agreeing Groups <input type="number" id="labPortMinVotes" class="nt-input lab-num" value="2" min="2" step="1" disabled></label>
               </div>
               <details style="margin-top:10px">
                 <summary class="muted small" style="cursor:pointer">Qualifying Member Combinations (<span id="labPortMemberCount">0</span>)</summary>
@@ -289,13 +775,13 @@
               </details>
             </div>
 
-            <!-- Selected Strategy Overview + Equity/DD/Outcome + Trading Plan -->
+            <!-- Selected Strategy Overview -->
             <div class="card">
               <div class="lab-sel-hdr">
                 <h3 id="labSelectedTitle" style="margin:0">Select a Combination Setup</h3>
                 <div class="lab-sel-actions">
-                  <button class="nt-btn compact" id="btnLabFavSelected">☆ Favorite</button>
-                  <button class="nt-btn compact" id="btnCopyPlan">Copy Trading Plan</button>
+                  <button type="button" class="nt-btn compact" id="btnLabFavSelected">Favorite</button>
+                  <button type="button" class="nt-btn compact" id="btnCopyPlan">Copy Plan</button>
                   <span class="muted small" id="labPlanStatus"></span>
                 </div>
               </div>
@@ -316,23 +802,23 @@
               <div class="lab-sel-hdr" style="margin-bottom:8px">
                 <div class="card-title" style="margin:0">Combination × SL/TP Performance Matrix <span class="muted small" id="labMatrixCountBadge"></span></div>
                 <div class="lab-sel-actions">
-                  <label class="muted small" style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="labHideLosers" checked> Hide Losers</label>
-                  <label class="muted small" style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="labPositiveRr"> Positive RR Only</label>
+                  <label class="muted small inline-ctrl"><input type="checkbox" id="labHideLosers" checked> Hide Losers</label>
+                  <label class="muted small inline-ctrl"><input type="checkbox" id="labPositiveRr"> Positive RR</label>
                   <label class="muted small">Min Trades <input type="number" id="labMinTrades" class="nt-input lab-num" value="1" min="0"></label>
                   <label class="muted small">Min PF <input type="number" id="labMinPf" class="nt-input lab-num" value="0" min="0" step="0.1"></label>
                 </div>
               </div>
               <details id="labFiltersDetails" style="margin-bottom:8px">
                 <summary class="muted small" style="cursor:pointer">
-                  Column Range Filters (Min / Max per Column)
-                  <span id="labFilterActiveBadge" class="pill info hidden" style="margin-left:6px"></span>
+                  Column Range Filters (Min / Max)
+                  <span id="labFilterActiveBadge" class="inline-count hidden" style="margin-left:6px"></span>
                 </summary>
                 <div class="lab-col-filters-wrap">
                   <div class="lab-col-filters-bar">
                     <input type="text" id="labFilterName" class="nt-input" style="min-width:200px" placeholder="Combo name (e.g. Fast tape)...">
                     <div class="lab-sel-actions">
-                      <button class="nt-btn primary compact" id="btnApplyLabFilters">Apply Filters</button>
-                      <button class="nt-btn compact" id="btnResetLabFilters">Reset</button>
+                      <button type="button" class="nt-btn primary compact" id="btnApplyLabFilters">Apply Filters</button>
+                      <button type="button" class="nt-btn compact" id="btnResetLabFilters">Reset</button>
                     </div>
                   </div>
                   <div class="lab-col-filters-grid" id="labColFiltersGrid"></div>
@@ -340,17 +826,17 @@
               </details>
               <div class="table-wrap" style="max-height:340px" id="labComboWrap"></div>
               <div class="lab-pagination" id="labPagination">
-                <button class="nt-btn compact" id="btnLabPagePrev">◀ Prev</button>
-                <span class="muted small" id="labPageInfo">Page 1 / 1</span>
-                <button class="nt-btn compact" id="btnLabPageNext">Next ▶</button>
+                <button type="button" class="nt-btn compact" id="btnLabPagePrev">Prev</button>
+                <span class="muted small mono" id="labPageInfo">Page 1 / 1</span>
+                <button type="button" class="nt-btn compact" id="btnLabPageNext">Next</button>
               </div>
             </div>
 
             <!-- Prop-Firm Funding Monte Carlo Simulator -->
             <div class="card">
               <div class="lab-sel-hdr" style="margin-bottom:8px">
-                <div class="card-title" style="margin:0">Prop-Firm Funding Monte Carlo Simulator (Top 15 Filtered Setups)</div>
-                <button class="nt-btn primary compact" id="btnRunMonteCarlo">Run Monte Carlo</button>
+                <div class="card-title" style="margin:0">Prop-Firm Funding Monte Carlo Simulator</div>
+                <button type="button" class="nt-btn primary compact" id="btnRunMonteCarlo">Run Monte Carlo</button>
               </div>
               <div class="lab-mc-controls">
                 <label>Target $ <input type="number" id="mcGoal" class="nt-input lab-num" value="3000" min="100"></label>
@@ -363,20 +849,20 @@
                 <label>Contract <select id="mcContract" class="nt-select compact"><option value="20">NQ ($20/pt)</option><option value="2">MNQ ($2/pt)</option></select></label>
                 <label>Trials <input type="number" id="mcTrials" class="nt-input lab-num" value="200" min="20" max="2000"></label>
               </div>
-              <div class="lab-mc-results" id="labMcResults"><span class="muted small">Click "Run Monte Carlo" to simulate funding pass/fail probabilities.</span></div>
+              <div class="lab-mc-results" id="labMcResults"><span class="muted small">Run Monte Carlo to simulate funding pass and drawdown probabilities.</span></div>
             </div>
 
             <!-- Simulated Trades + Traceable Raw Signals -->
             <div class="lab-split" style="padding:0;min-height:320px">
               <div class="card">
-                <div class="card-title">Simulated Strategy Trades (<span id="labTradeCount">0</span>) — Click to Jump to Chart</div>
+                <div class="card-title">Simulated Strategy Trades (<span id="labTradeCount">0</span>)</div>
                 <div class="table-wrap" style="max-height:300px" id="labTradesWrap"></div>
                 <div class="lab-pagination" id="labTradesPagination">
-                  <button class="nt-btn compact" id="btnTradesFirst" title="First Page">⏮</button>
-                  <button class="nt-btn compact" id="btnTradesPrev">◀ Prev</button>
-                  <span class="muted small" id="labTradesPageInfo">Page 1 / 1</span>
-                  <button class="nt-btn compact" id="btnTradesNext">Next ▶</button>
-                  <button class="nt-btn compact" id="btnTradesLast" title="Last Page">⏭</button>
+                  <button type="button" class="nt-btn compact" id="btnTradesFirst" title="First Page">First</button>
+                  <button type="button" class="nt-btn compact" id="btnTradesPrev">Prev</button>
+                  <span class="muted small mono" id="labTradesPageInfo">Page 1 / 1</span>
+                  <button type="button" class="nt-btn compact" id="btnTradesNext">Next</button>
+                  <button type="button" class="nt-btn compact" id="btnTradesLast" title="Last Page">Last</button>
                 </div>
               </div>
               <div class="card">
@@ -388,12 +874,12 @@
           </div>
         </section>
 
-        <!-- TAB 2B: COMBINATION LAB (INTERACTIVE BUILDER, RANDOMIZER, RECOMMENDER, BAR DNA) -->
+        <!-- TAB 2B: COMBINATION LAB -->
         <section class="tab-panel lab-scroll" id="tab-combolab">
           <div class="panel-header">
             <div>
-              <h2>Combination Lab — Interactive Rule Builder &amp; Bar DNA Explorer</h2>
-              <p class="muted" id="clStatus">Build custom combinations, generate random setups, get smart recommendations, or reverse-engineer any candle.</p>
+              <h2>Combination Lab &amp; Bar DNA Explorer</h2>
+              <p class="muted" id="clStatus">Build custom combinations, generate random setups, or reverse-engineer any candle.</p>
             </div>
             <div class="panel-controls">
               <select id="clSession" class="nt-select"><option value="ALL">All Unified Sessions</option></select>
@@ -419,47 +905,43 @@
               </select>
               <input type="number" id="clStop" class="nt-input lab-num" value="16" min="2" max="100" title="Custom Stop (pts)">
               <input type="number" id="clTarget" class="nt-input lab-num" value="50" min="2" max="150" title="Custom Target (pts)">
-              <label class="muted small" style="display:flex;align-items:center;gap:4px">BE% <input type="number" id="clBePct" class="nt-input lab-num" value="0" min="0" max="95" step="5" title="Move SL to Breakeven at % of Target (0 = Off)"></label>
-              <label class="muted small" style="display:flex;align-items:center;gap:4px;cursor:pointer" title="On Stop Loss close-through, place opposite limit order at opposite side of signal candle"><input type="checkbox" id="clReverseOnStop"> ↺ Reverse SL</label>
-              <button class="nt-btn primary" id="btnClRun">▶ Run Backtest</button>
-              <button class="nt-btn" id="btnClSave">💾 Save Combo</button>
-              <button class="nt-btn" id="btnClPlotOnChart" title="Plot this combination as a customized signal on live & historical charts">✨ Plot on Chart</button>
-              <button class="nt-btn" id="btnClClear">Clear</button>
+              <label class="muted small inline-ctrl">BE% <input type="number" id="clBePct" class="nt-input lab-num" value="0" min="0" max="95" step="5"></label>
+              <label class="muted small inline-ctrl"><input type="checkbox" id="clReverseOnStop"> Reverse SL</label>
+              <button type="button" class="nt-btn primary" id="btnClRun">Run Backtest</button>
+              <button type="button" class="nt-btn" id="btnClSave">Save Combo</button>
+              <button type="button" class="nt-btn" id="btnClPlotOnChart">Plot on Chart</button>
+              <button type="button" class="nt-btn" id="btnClClear">Clear</button>
             </div>
           </div>
 
           <div class="lab-dashboard">
-            <!-- Bar DNA Inspector Banner (shown when Analyze Bar is clicked) -->
             <div class="card cl-dna-card hidden" id="clBarDnaCard">
               <div class="lab-sel-hdr">
                 <div>
-                  <div class="card-title" style="margin:0">🧬 Bar DNA Inspector — <span id="clDnaTitle">Bar</span></div>
+                  <div class="card-title" style="margin:0">Bar DNA Inspector — <span id="clDnaTitle">Bar</span></div>
                   <div class="muted small" id="clDnaMeta"></div>
                 </div>
                 <div class="lab-sel-actions">
-                  <button class="nt-btn primary compact" id="btnClUseBarDna">Use All Active Conditions</button>
-                  <button class="nt-btn compact" id="btnClHideDna">✕</button>
+                  <button type="button" class="nt-btn primary compact" id="btnClUseBarDna">Use All Active Conditions</button>
+                  <button type="button" class="nt-btn compact" id="btnClHideDna">Close</button>
                 </div>
               </div>
               <div class="cl-chip-wrap" id="clDnaChips" style="margin-top:8px"></div>
             </div>
 
-            <!-- 3-Column Visual Rule Builder -->
             <div class="cl-builder-grid">
               <div class="card">
                 <div class="lab-sel-hdr" style="margin-bottom:6px">
                   <div class="card-title" style="margin:0">1. Trigger Rules (Entry Signal)</div>
                   <div class="lab-sel-actions">
-                    <select id="clTriggerLogic" class="nt-select compact" title="When multiple triggers are selected">
+                    <select id="clTriggerLogic" class="nt-select compact">
                       <option value="any">Match ANY (OR)</option>
                       <option value="all">Require ALL (AND)</option>
                     </select>
-                    <label class="muted small" style="display:flex;align-items:center;gap:4px">
-                      <input type="checkbox" id="clAnyTrigger" checked> Any Trigger
-                    </label>
+                    <label class="muted small inline-ctrl"><input type="checkbox" id="clAnyTrigger" checked> Any Trigger</label>
                   </div>
                 </div>
-                <div class="muted small" style="margin-bottom:6px">Leave "Any Trigger" checked to fire on any primary signal matching your conditions, or uncheck and pick specific triggers:</div>
+                <div class="muted small" style="margin-bottom:6px">Leave Any Trigger checked to fire on any primary signal matching your conditions, or pick specific triggers:</div>
                 <div class="cl-chip-wrap" id="clTriggerChips"></div>
               </div>
 
@@ -476,30 +958,28 @@
               </div>
             </div>
 
-            <!-- Discovery: Randomizer, Smart Recommender & Saved Combos -->
             <div class="card">
               <div class="lab-sel-hdr" style="margin-bottom:8px">
                 <div class="card-title" style="margin:0">Discovery &amp; Saved Combinations</div>
                 <div class="lab-sel-actions">
-                  <button class="nt-btn primary compact" id="btnClOptimize" title="Find the single best Include/Exclude condition to boost your current setup">🚀 Suggest Best Add-On</button>
-                  <button class="nt-btn compact" id="btnClRandom">🎲 Generate Random</button>
-                  <button class="nt-btn compact" id="btnClRecommend">✨ Smart Picks</button>
-                  <button class="nt-btn compact" id="btnClShowSaved">📚 My Saved (<span id="clSavedCount">0</span>)</button>
+                  <button type="button" class="nt-btn primary compact" id="btnClOptimize">Suggest Best Add-On</button>
+                  <button type="button" class="nt-btn compact" id="btnClRandom">Generate Random</button>
+                  <button type="button" class="nt-btn compact" id="btnClRecommend">Smart Picks</button>
+                  <button type="button" class="nt-btn compact" id="btnClShowSaved">My Saved (<span id="clSavedCount">0</span>)</button>
                 </div>
               </div>
               <div class="lab-sel-actions" style="margin-bottom:8px">
-                <span class="muted small">Starter Templates:</span>
-                <button class="nt-btn compact" data-cl-preset="sniper_abs">Sniper Absorption</button>
-                <button class="nt-btn compact" data-cl-preset="cvd_rev">CVD Reversal</button>
-                <button class="nt-btn compact" data-cl-preset="strip_cons">Strip Consensus</button>
-                <button class="nt-btn compact" data-cl-preset="fade_exhaust">Fade Exhaustion</button>
+                <span class="muted small">Templates:</span>
+                <button type="button" class="nt-btn compact" data-cl-preset="sniper_abs">Sniper Absorption</button>
+                <button type="button" class="nt-btn compact" data-cl-preset="cvd_rev">CVD Reversal</button>
+                <button type="button" class="nt-btn compact" data-cl-preset="strip_cons">Strip Consensus</button>
+                <button type="button" class="nt-btn compact" data-cl-preset="fade_exhaust">Fade Exhaustion</button>
               </div>
               <div class="cl-disc-grid" id="clDiscoveryWrap">
-                <span class="muted small">Click "Generate Random" to discover new setups, "Smart Picks" for top-ranked combinations, or "My Saved" to load saved custom combos.</span>
+                <span class="muted small">Generate random setups, explore Smart Picks, or load your saved custom combinations.</span>
               </div>
             </div>
 
-            <!-- Backtest Results -->
             <div class="card">
               <div class="lab-sel-hdr">
                 <h3 id="clResultTitle" style="margin:0">Custom Combination Results</h3>
@@ -515,27 +995,26 @@
                 <div class="lab-recipe-box" id="clRecipeBox"></div>
                 <div class="table-wrap lab-day-table" id="clTopSlTpWrap"></div>
               </div>
-              <div class="card" style="margin-top:10px;padding:10px">
-                <div class="card-title" style="margin-bottom:6px">Auto Risk Management Comparison (Click any row to apply)</div>
+              <div class="sub-section">
+                <div class="card-title" style="margin-bottom:6px">Auto Risk Management Comparison</div>
                 <div class="table-wrap" id="clRiskCompareWrap"></div>
               </div>
             </div>
 
-            <!-- Day Breakdown + Paginated Trades -->
             <div class="lab-split" style="padding:0;min-height:320px">
               <div class="card">
                 <div class="card-title">Day-by-Day Breakdown</div>
                 <div class="table-wrap" style="max-height:320px" id="clDayWrap"></div>
               </div>
               <div class="card">
-                <div class="card-title">Simulated Trades (<span id="clTradeCount">0</span>) — Click to Jump to Chart</div>
+                <div class="card-title">Simulated Trades (<span id="clTradeCount">0</span>)</div>
                 <div class="table-wrap" style="max-height:280px" id="clTradesWrap"></div>
                 <div class="lab-pagination" id="clTradesPagination">
-                  <button class="nt-btn compact" id="btnClTradesFirst">⏮</button>
-                  <button class="nt-btn compact" id="btnClTradesPrev">◀ Prev</button>
-                  <span class="muted small" id="clTradesPageInfo">Page 1 / 1</span>
-                  <button class="nt-btn compact" id="btnClTradesNext">Next ▶</button>
-                  <button class="nt-btn compact" id="btnClTradesLast">⏭</button>
+                  <button type="button" class="nt-btn compact" id="btnClTradesFirst">First</button>
+                  <button type="button" class="nt-btn compact" id="btnClTradesPrev">Prev</button>
+                  <span class="muted small mono" id="clTradesPageInfo">Page 1 / 1</span>
+                  <button type="button" class="nt-btn compact" id="btnClTradesNext">Next</button>
+                  <button type="button" class="nt-btn compact" id="btnClTradesLast">Last</button>
                 </div>
               </div>
             </div>
@@ -546,53 +1025,60 @@
         <section class="tab-panel" id="tab-trades">
           <div class="panel-header">
             <div>
-              <h2>Session Trade Ledger & Execution Trace</h2>
-              <p class="muted">Simulated bracket trades from the active C# engine run. Click any row to jump to Entry/SL/TP on the chart.</p>
+              <h2>Session Trade Ledger</h2>
+              <p class="muted">Simulated bracket trades and manually logged chart setups. Click any row to jump to Entry / SL / TP on the chart.</p>
             </div>
-            <div class="kpi-strip" id="tradeKpis"></div>
+            <div class="ledger-header-right">
+              <div class="tb-group" id="ledgerSourceFilter" role="group" aria-label="Filter trades by source">
+                <button type="button" class="nt-btn seg active" data-ledger-src="all">All</button>
+                <button type="button" class="nt-btn seg" data-ledger-src="engine">Engine</button>
+                <button type="button" class="nt-btn seg" data-ledger-src="manual">Manual (<span id="ledgerManualCount">0</span>)</button>
+              </div>
+              <div class="kpi-strip" id="tradeKpis"></div>
+            </div>
           </div>
           <div class="card full-height">
             <div class="table-wrap" id="tradeLedgerWrap"></div>
           </div>
         </section>
 
-        <!-- TAB 4: DATA IMPORTER (DATABENTO TBBO & NT8) -->
+        <!-- TAB 4: DATA IMPORTER -->
         <section class="tab-panel" id="tab-importer">
           <div class="panel-header">
             <div>
-              <h2>Market Data Importer — 40-Range Volumetric Builder</h2>
-              <p class="muted">Import Databento TBBO or NinjaTrader historical tick exports to build 40-Range Volumetric bars and run the C# Brain engine (Level 2 not required).</p>
+              <h2>Market Data Importer</h2>
+              <p class="muted">Import Databento TBBO or NinjaTrader historical tick exports to build 40-Range Volumetric bars and run the C# Brain engine.</p>
             </div>
           </div>
           <div class="importer-grid">
             <div class="card">
               <div class="card-title">Databento TBBO Importer (.csv, .csv.zst, .dbn, .dbn.zst)</div>
-              <p class="muted small">Converts Databento CME Globex TBBO (Trades + Top-of-Book Bid/Ask) directly into NinjaTrader-compatible 40-Range Volumetric bars with automatic spread filtering and CME session rollover.</p>
+              <p class="muted small">Converts Databento CME Globex TBBO (Trades + Top-of-Book Bid/Ask) directly into NinjaTrader-compatible 40-Range Volumetric bars.</p>
               <div class="form-row">
-                <label>TBBO File Path (local Windows path)</label>
+                <label>TBBO File Path (local path)</label>
                 <input type="text" id="impDbPath" class="nt-input" placeholder="C:\Users\...\glbx-mdp3-20261204.tbbo.csv.zst">
               </div>
               <div class="form-row two-col">
                 <div>
-                  <label>Contract Symbol (optional — auto-detects outright NQ)</label>
-                  <input type="text" id="impDbSymbol" class="nt-input" placeholder="e.g. NQZ6 or leave blank">
+                  <label>Contract Symbol (optional)</label>
+                  <input type="text" id="impDbSymbol" class="nt-input" placeholder="e.g. NQZ6 or blank for auto">
                 </div>
                 <div class="checkbox-align">
                   <label><input type="checkbox" id="impDbRunEngine" checked> Run C# Brain Engine immediately</label>
                 </div>
               </div>
               <div class="form-actions">
-                <button class="nt-btn primary" id="btnImportDatabento">Import Databento TBBO</button>
+                <button type="button" class="nt-btn primary" id="btnImportDatabento">Import Databento TBBO</button>
               </div>
               <pre class="import-log hidden" id="impDbLog"></pre>
             </div>
 
             <div class="card">
               <div class="card-title">NinjaTrader 8 Historical Tick Importer (.Last.txt)</div>
-              <p class="muted small">Imports NinjaTrader 8 Market Replay / Historical Tick exports (Last + optional Bid/Ask) directly through the C# RawTickRangeBuilder.</p>
+              <p class="muted small">Imports NinjaTrader 8 Market Replay / Historical Tick exports directly through the C# RawTickRangeBuilder.</p>
               <div class="form-row">
                 <label>Last Ticks File (.Last.txt)</label>
-                <input type="text" id="impNtLast" class="nt-input" placeholder="C:\Users\YOSIF\Downloads\NQ 12-26.Last.txt">
+                <input type="text" id="impNtLast" class="nt-input" placeholder="C:\Users\...\NQ 12-26.Last.txt">
               </div>
               <div class="form-row two-col">
                 <div>
@@ -615,86 +1101,70 @@
                 </div>
               </div>
               <div class="form-actions">
-                <button class="nt-btn primary" id="btnImportNt8">Import NT8 Ticks</button>
+                <button type="button" class="nt-btn primary" id="btnImportNt8">Import NT8 Ticks</button>
               </div>
               <pre class="import-log hidden" id="impNtLog"></pre>
             </div>
           </div>
         </section>
       </main>
-
-      <!-- Right Collapsible NinjaTrader Indicator Properties Drawer -->
-      <aside class="props-drawer" id="propsDrawer">
-        <div class="props-header">
-          <div>
-            <div class="props-title" id="propsTitle">Indicators — OrderFlowContextBrain</div>
-            <div class="props-sub" id="propsSub">147 NT8 Properties · Live C# Sync</div>
-          </div>
-          <button class="nt-btn icon" id="btnCloseProps" title="Close">✕</button>
-        </div>
-
-        <!-- NinjaTrader Configured Indicators Manager -->
-        <div class="ind-mgr">
-          <div class="ind-mgr-hdr">
-            <span class="ind-mgr-lbl">Configured Indicators</span>
-            <select id="selAddIndicator" class="nt-select compact ind-add-sel" title="Add indicator back to chart">
-              <option value="">+ Add Indicator...</option>
-            </select>
-          </div>
-          <div class="ind-list" id="configuredIndicatorsList"></div>
-        </div>
-
-        <div class="props-controls">
-          <input type="text" id="propsSearch" class="nt-input" placeholder="Search properties (e.g. Imbalance, Tape, Votes)...">
-          <div class="props-presets-row">
-            <select id="selPreset" class="nt-select compact" title="Load NinjaTrader .csv Preset"></select>
-            <button class="nt-btn compact" id="btnSavePreset" title="Save current settings as .csv">Save CSV</button>
-            <button class="nt-btn compact" id="btnResetProps" title="Reset to session defaults">Reset</button>
-          </div>
-          <div class="props-apply-row">
-            <label class="auto-apply-label" title="Automatically recalculate chart 600ms after any change">
-              <input type="checkbox" id="chkAutoApply"> Auto-Apply (Live)
-            </label>
-            <button class="nt-btn primary" id="btnApplyProps">Apply to Chart</button>
-          </div>
-          <div class="props-diff hidden" id="propsDiffBanner"></div>
-        </div>
-
-        <div class="props-body" id="propsBody">
-          <div class="muted" style="padding:16px">Loading indicator schema...</div>
-        </div>
-      </aside>
     </div>
   </div>
 
-  <!-- NinjaTrader-style Connections Modal (Rithmic Paper Trading) -->
+  <!-- Command Palette Modal (Ctrl+K / Cmd+K) -->
+  <div class="modal-backdrop hidden" id="cmdPaletteModal">
+    <div class="cmd-palette" role="dialog" aria-label="Command Palette">
+      <div class="cmd-input-row">
+        <svg class="ic cmd-search-ic" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4"/><line x1="10.4" y1="10.4" x2="14" y2="14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <input type="text" id="cmdPaletteInput" class="cmd-input" placeholder="Search commands, sessions, themes, tools, or any of the 45 layers..." autocomplete="off">
+        <span class="kbd-hint">Esc</span>
+      </div>
+      <div class="cmd-list" id="cmdPaletteList"></div>
+      <div class="cmd-footer">
+        <span>↑↓ Navigate</span>
+        <span>↵ Run</span>
+        <span>Esc Close</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Connections Modal (Rithmic / NT8 Live Feed) -->
   <div class="nt-modal-backdrop hidden" id="connModal">
     <div class="nt-modal">
       <div class="nt-modal-hdr">
-        <div>
-          <span class="nt-logo">◆</span>
-          <strong>Connections — Rithmic Paper Trading (R | Protocol API)</strong>
-        </div>
-        <button class="nt-btn icon" id="btnCloseConn">✕</button>
+        <strong>Live Feed Connections — Rithmic &amp; NT8 Bridge</strong>
+        <button type="button" class="nt-btn icon-only" id="btnCloseConn">✕</button>
       </div>
       <div class="nt-modal-body">
-        <!-- Highlighted NinjaTrader 8 Live Bridge -->
         <div class="bridge-box">
           <div class="bridge-box-hdr">
-            <span><b>NinjaTrader 8 Live Bridge</b> (Uses NT8's Active Rithmic/Live Feed)</span>
-            <span class="pill warn" id="nt8BridgeBadge">Listening on 127.0.0.1:4191</span>
+            <span><b>Remote PC Engine Tunnel</b></span>
+            <span class="mono small muted" id="remoteTunnelStatus">Checking...</span>
+          </div>
+          <div class="alerts-form-row" style="margin-bottom:6px">
+            <input type="text" id="remoteTunnelUrl" class="nt-input mono" placeholder="https://your-tunnel.trycloudflare.com or https://....ngrok-free.dev">
+            <button type="button" class="nt-btn compact primary" id="btnSaveRemoteTunnel">Connect Tunnel</button>
+            <button type="button" class="nt-btn compact" id="btnResetRemoteLocal" title="Use built-in local cloud engine">Local</button>
+          </div>
+          <div class="muted small">Tip: If ngrok hits its monthly bandwidth cap (<code>ERR_NGROK_725</code>), run free unlimited Cloudflare Tunnel on your PC: <code>cloudflared tunnel --url http://localhost:3000</code> and paste the <code>https://*.trycloudflare.com</code> URL above.</div>
+        </div>
+
+        <div class="bridge-box">
+          <div class="bridge-box-hdr">
+            <span><b>NinjaTrader 8 Live Bridge</b></span>
+            <span class="mono small muted" id="nt8BridgeBadge">127.0.0.1:4191</span>
           </div>
           <ol class="bridge-steps">
             <li>Open NinjaTrader 8 → <b>New → NinjaScript Editor</b> and press <b>F5</b> to compile <code>BrainStudioLiveBridge</code>.</li>
-            <li>Add indicator <b>BrainStudioLiveBridge</b> onto your NQ (40 Range Volumetric) chart.</li>
-            <li>Live ticks, Bid/Ask BBO, and historical bars stream here automatically in real time.</li>
+            <li>Add <b>BrainStudioLiveBridge</b> onto your NQ (40 Range Volumetric) chart.</li>
+            <li>Live ticks, Bid/Ask BBO, and bars stream automatically in real time.</li>
           </ol>
         </div>
 
         <details class="rith-direct-box">
           <summary>Direct Rithmic R | Protocol API &amp; Built-in Simulator</summary>
           <p class="muted small" style="margin:6px 0 8px">
-            Direct R|Protocol login (requires R|Protocol API permission + accepted CME agreements in R|Trader Pro), or test anytime with the Live Simulator.
+            Direct R|Protocol login or test anytime with the Live Simulator.
           </p>
           <div class="form-row two-col">
             <div>
@@ -730,7 +1200,7 @@
           </div>
           <div class="form-row two-col">
             <div>
-              <label>Instrument (root or contract, e.g. NQ, MNQ, ES)</label>
+              <label>Instrument (e.g. NQ, MNQ, ES)</label>
               <input type="text" id="rithSymbol" class="nt-input" value="NQ">
             </div>
             <div>
@@ -739,31 +1209,31 @@
             </div>
           </div>
           <div class="form-row">
-            <label>App Name (Rithmic R|Protocol API)</label>
-            <input type="text" id="rithAppName" class="nt-input" value="OrderFlowBrainStudio" placeholder="OrderFlowBrainStudio">
+            <label>App Name</label>
+            <input type="text" id="rithAppName" class="nt-input" value="OrderFlowBrainStudio">
           </div>
         </details>
 
         <div class="conn-actions">
-          <button class="nt-btn" id="btnConnectSim" title="Test live ticking 40R footprint bars without market hours">Start Live Simulator</button>
-          <button class="nt-btn" id="btnTestGateway" title="Ping Rithmic gateway and list available systems">Test Rithmic Gateway</button>
-          <button class="nt-btn primary" id="btnConnectRithmic">Connect Rithmic Direct</button>
-          <button class="nt-btn danger hidden" id="btnDisconnectLive">Disconnect</button>
+          <button type="button" class="nt-btn" id="btnConnectSim">Start Live Simulator</button>
+          <button type="button" class="nt-btn" id="btnTestGateway">Test Gateway</button>
+          <button type="button" class="nt-btn primary" id="btnConnectRithmic">Connect Rithmic</button>
+          <button type="button" class="nt-btn danger hidden" id="btnDisconnectLive">Disconnect</button>
         </div>
         <pre class="import-log" id="connLog">NT8 Bridge listening on 127.0.0.1:4191 · Waiting for NinjaTrader chart or Simulator.</pre>
       </div>
     </div>
   </div>
 
-  <!-- TradingView-style Go To Date & Time Modal -->
+  <!-- Go To Date & Time Modal -->
   <div class="modal-backdrop hidden" id="goToModal">
     <div class="modal goto-modal">
       <div class="modal-header">
         <div>
-          <h3 style="margin:0">📅 Go To Date &amp; Time</h3>
-          <div class="muted small">Jump instantly to any session date and Cairo time (Alt+G)</div>
+          <h3 style="margin:0">Go To Date &amp; Time</h3>
+          <div class="muted small">Jump to any session date and Cairo time (Alt+G)</div>
         </div>
-        <button class="nt-btn icon" id="btnCloseGoTo">✕</button>
+        <button type="button" class="nt-btn icon-only" id="btnCloseGoTo">✕</button>
       </div>
       <div style="padding:14px;display:flex;flex-direction:column;gap:10px">
         <div class="form-row two-col">
@@ -797,22 +1267,20 @@
     <div class="modal cs-modal">
       <div class="modal-header">
         <div>
-          <h3 style="margin:0">✨ Chart Signal Creator — Live &amp; Historical Custom Signals</h3>
-          <div class="muted small">Plot any Combination Lab setup on the chart with custom shapes, colors, glow beams, SL/TP brackets &amp; live audio chimes.</div>
+          <h3 style="margin:0">Chart Signal Creator</h3>
+          <div class="muted small">Plot any Combination Lab setup on live &amp; historical charts with custom markers, brackets &amp; audio alerts.</div>
         </div>
-        <button class="nt-btn icon" id="btnCloseChartSignals">✕</button>
+        <button type="button" class="nt-btn icon-only" id="btnCloseChartSignals">✕</button>
       </div>
       <div class="cs-body">
-        <!-- Left: Active Chart Signals List -->
         <div class="cs-list-pane">
           <div class="lab-sel-hdr" style="margin-bottom:8px">
             <span class="card-title" style="margin:0">Active Chart Signals</span>
-            <button class="nt-btn compact" id="btnCsNew">+ New</button>
+            <button type="button" class="nt-btn compact" id="btnCsNew">+ New</button>
           </div>
           <div id="csList" class="cs-list"></div>
         </div>
 
-        <!-- Right: Designer Form -->
         <div class="cs-form-pane">
           <div class="form-row">
             <label>Load From Saved Combination</label>
@@ -820,7 +1288,7 @@
           </div>
           <div class="cs-rule-box">
             <div class="muted small" style="margin-bottom:3px">Active Rule / Conditions:</div>
-            <div id="csRuleSummary" style="font-size:12px;font-weight:600;color:#7ef2d4">No rule selected — load a saved combo or click "Plot on Chart" in Combination Lab.</div>
+            <div id="csRuleSummary" style="font-size:12px;font-weight:600;color:var(--bull)">No rule selected — load a saved combo or click "Plot on Chart" in Combination Lab.</div>
           </div>
 
           <div class="form-row two-col">
@@ -835,7 +1303,7 @@
                 <option value="arrow">Arrow ▲/▼</option>
                 <option value="diamond">Diamond ◆</option>
                 <option value="circle">Circle ●</option>
-                <option value="badge">Pill Badge</option>
+                <option value="badge">Badge</option>
               </select>
             </div>
           </div>
@@ -843,11 +1311,11 @@
           <div class="form-row three-col">
             <div>
               <label>Bull Color</label>
-              <input type="color" id="csBullColor" class="nt-input" value="#00f5d4" style="height:30px;padding:2px">
+              <input type="color" id="csBullColor" class="nt-input" value="#089981" style="height:30px;padding:2px">
             </div>
             <div>
               <label>Bear Color</label>
-              <input type="color" id="csBearColor" class="nt-input" value="#ff4d6d" style="height:30px;padding:2px">
+              <input type="color" id="csBearColor" class="nt-input" value="#f23645" style="height:30px;padding:2px">
             </div>
             <div>
               <label>Size</label>
@@ -879,14 +1347,18 @@
           </div>
 
           <div class="form-actions" style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">
-            <button class="nt-btn primary" id="btnCsSavePlot">✨ Save &amp; Plot on Chart</button>
+            <button type="button" class="nt-btn primary" id="btnCsSavePlot">Save &amp; Plot on Chart</button>
           </div>
         </div>
       </div>
     </div>
   </div>
 
+  <!-- Non-Blocking Toast Stack -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
   <script src="/apibase.js"></script>
+  <script src="/drawings.js"></script>
   <script src="/chart.js"></script>
   <script src="/lab.js"></script>
   <script src="/combolab.js"></script>
