@@ -6,7 +6,20 @@
   "scripts": {
     "dev": "node nq-brain-server.cjs",
     "start": "node nq-brain-server.cjs",
-    "build": "node --check nq-brain-server.cjs && node --check nq-js-engine-fallback.cjs",
-    "lint": "node --check nq-brain-server.cjs && node --check nq-js-engine-fallback.cjs && node --check app/drawings.js && node --check app/app.js && node --check app/chart.js && node --check app/lab.js && node --check app/combolab.js && node --check app/apibase.js"
+    "mcp": "node mcp/index.cjs",
+    "mcp:http": "node mcp/index.cjs --transport http",
+    "test:mcp": "node --test mcp/test/brain-mcp.test.cjs",
+    "test:research": "node --test research/test/research-agent.test.cjs",
+    "test:mtf": "node --test test/mtf-profiles.test.cjs",
+    "test:indicators": "node --test test/indicators-engine.test.cjs",
+    "test:router": "node --test research/test/runtimes-router.test.cjs",
+    "test:skills": "node --test research/test/skills-system.test.cjs",
+    "build": "node --check nq-brain-server.cjs && node --check nq-js-engine-fallback.cjs && node --check mcp/index.cjs && node --check mcp/server.cjs && node --check mcp/tools.cjs && node --check mcp/quant.cjs && node --check mcp/jobs.cjs && node --check mcp/brain-client.cjs && node --check mcp/config.cjs && node --check research/acp-client.cjs && node --check research/runtimes.cjs && node --check research/vault.cjs && node --check research/memory.cjs && node --check research/providers.cjs && node --check research/router.cjs && node --check research/skills-loader.cjs && node --check research/skills-importer.cjs && node --check research/mcp-bridge.cjs && node --check research/agent.cjs && node --check research/routes.cjs",
+    "lint": "node --check nq-brain-server.cjs && node --check nq-js-engine-fallback.cjs && node --check app/indicators-engine.js && node --check app/drawings.js && node --check app/app.js && node --check app/chart.js && node --check app/lab.js && node --check app/combolab.js && node --check app/apibase.js && node --check app/research.js && node --check mcp/index.cjs && node --check mcp/server.cjs && node --check mcp/tools.cjs && node --check mcp/quant.cjs && node --check mcp/jobs.cjs && node --check mcp/brain-client.cjs && node --check mcp/config.cjs && node --check mcp/test/brain-mcp.test.cjs && node --check research/acp-client.cjs && node --check research/runtimes.cjs && node --check research/vault.cjs && node --check research/memory.cjs && node --check research/providers.cjs && node --check research/router.cjs && node --check research/skills-loader.cjs && node --check research/skills-importer.cjs && node --check research/mcp-bridge.cjs && node --check research/agent.cjs && node --check research/routes.cjs && node --check research/test/research-agent.test.cjs && node --check research/test/runtimes-router.test.cjs && node --check research/test/skills-system.test.cjs && node --check test/mtf-profiles.test.cjs && node --check test/indicators-engine.test.cjs"
+  },
+  "dependencies": {
+    "@google/genai": "^3.9.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.0"
   }
 }

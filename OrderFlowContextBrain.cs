@@ -268,6 +268,37 @@ namespace NinjaTrader.NinjaScript.Indicators
             public Dictionary<long, long> Delta;
         }
 
+        private class MtfProfileBucket
+        {
+            public string Tf, BucketId;
+            public int StartBar, EndBar;
+            public long StartMs, EndMs;
+            public bool IsDeveloping;
+            public double Poc, Vah, Val;
+            public long TotalVolume, NetDelta;
+            public KeyValuePair<long, long>[] Volume;
+            public Dictionary<long, long> Delta;
+        }
+
+        private class MtfActiveBucket
+        {
+            public string Tf, BucketId;
+            public int StartBar, EndBar;
+            public long StartMs, EndMs;
+            public readonly Dictionary<long, long> Vol = new Dictionary<long, long>();
+            public readonly Dictionary<long, long> Delta = new Dictionary<long, long>();
+            public double Poc, Vah, Val;
+            public long TotalVolume, NetDelta;
+        }
+
+        private class MtfVirginPoc
+        {
+            public string Tf, BucketId;
+            public double Price;
+            public int StartBar, FilledBar;
+            public bool IsVirgin;
+        }
+
         private struct DepthMove
         {
             public DateTime Time;
@@ -357,6 +388,8 @@ namespace NinjaTrader.NinjaScript.Indicators
             public long HeavyAsk, HeavyBid, HeavyAskTick, HeavyBidTick, HvnPeak;
             public double HvnLow, HvnHigh;
             public bool HvnTouched;
+            public string MtfBullHits, MtfBearHits;
+            public int MtfScoreDelta;
         }
 
         private class Retest50Zone
@@ -435,6 +468,9 @@ namespace NinjaTrader.NinjaScript.Indicators
         private readonly List<StackedImbalanceZone> _closedImbalanceZones  = new List<StackedImbalanceZone>();
         private readonly List<SessionVolumeProfile> _closedVolumeProfiles = new List<SessionVolumeProfile>();
         private SessionVolumeProfile _currentVolumeProfile;
+        private readonly List<MtfProfileBucket> _mtfClosedProfiles = new List<MtfProfileBucket>();
+        private readonly Dictionary<string, MtfActiveBucket> _mtfActiveBuckets = new Dictionary<string, MtfActiveBucket>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<MtfVirginPoc> _mtfVirginPocs = new List<MtfVirginPoc>();
         private readonly Dictionary<int, BarReview> _reviews = new Dictionary<int, BarReview>();
         private volatile BarReview _latestReview;
         private readonly Queue<DepthMove> _reviewDepthEvents = new Queue<DepthMove>();
@@ -658,6 +694,32 @@ namespace NinjaTrader.NinjaScript.Indicators
 
         [Display(Name = "Show Developing POC", Order = 3, GroupName = "0. Chart Display")]
         public bool ShowDevelopingPoc { get; set; }
+
+        [Display(Name = "Enable Multi-TF Profiles", Order = 0, GroupName = "Multi-Timeframe Profiles")]
+        public bool EnableMultiTfProfiles { get; set; }
+
+        [Display(Name = "Show Multi-TF Profiles", Order = 1, GroupName = "Multi-Timeframe Profiles")]
+        public bool ShowMultiTfProfiles { get; set; }
+
+        [Display(Name = "Multi-TF Timeframes", Description = "Comma-separated timeframes: 15m,30m,1h,4h,ETH,RTH,SESSION", Order = 2, GroupName = "Multi-Timeframe Profiles")]
+        public string MultiTfTimeframes { get; set; }
+
+        [Display(Name = "Session Profile Split Mode", Description = "ETH_RTH or FULL", Order = 3, GroupName = "Multi-Timeframe Profiles")]
+        public string SessionProfileSplitMode { get; set; }
+
+        [Display(Name = "Use Multi-TF Profile Scoring", Description = "Include multi-timeframe POC, VAH, VAL, and Virgin POC proximity in BRAIN signal scoring.", Order = 4, GroupName = "Multi-Timeframe Profiles")]
+        public bool UseMultiTfProfileScoring { get; set; }
+
+        [Range(1, 40)]
+        [Display(Name = "Multi-TF Proximity (Ticks)", Order = 5, GroupName = "Multi-Timeframe Profiles")]
+        public int MultiTfProximityTicks { get; set; }
+
+        [Display(Name = "Multi-TF Scoring Timeframes", Description = "Comma-separated timeframes used for BRAIN signal scoring.", Order = 6, GroupName = "Multi-Timeframe Profiles")]
+        public string MultiTfScoringTimeframes { get; set; }
+
+        [Range(0, 5)]
+        [Display(Name = "Multi-TF Vote Weight", Description = "Agreement vote bonus when multi-timeframe profile confluence aligns.", Order = 7, GroupName = "Multi-Timeframe Profiles")]
+        public int MultiTfVoteWeight { get; set; }
 
         [Display(Name = "Anchored VWAP", Order = 4, GroupName = "0. Chart Display")]
         public ContextBrainVwapAnchor VwapAnchor { get; set; }
@@ -1188,6 +1250,14 @@ namespace NinjaTrader.NinjaScript.Indicators
                 ShowSessionDeltaProfile  = true;
                 UseEffortDeltaProfile    = true;
                 ShowDevelopingPoc         = true;
+                EnableMultiTfProfiles     = true;
+                ShowMultiTfProfiles       = true;
+                MultiTfTimeframes         = "15m,30m,1h,4h,ETH,RTH,SESSION";
+                SessionProfileSplitMode   = "ETH_RTH";
+                UseMultiTfProfileScoring  = true;
+                MultiTfProximityTicks     = 8;
+                MultiTfScoringTimeframes  = "30m,1h,4h,ETH,RTH";
+                MultiTfVoteWeight         = 1;
                 VwapAnchor               = ContextBrainVwapAnchor.Off;
                 ShowDomChanges           = true;
                 DeepEffortSignalProfile = SniperSignalProfile.Balanced;
@@ -1419,6 +1489,9 @@ namespace NinjaTrader.NinjaScript.Indicators
                 _closedSaturationZones.Clear(); _activeImbalanceZones.Clear(); _closedImbalanceZones.Clear();
                 _closedVolumeProfiles.Clear();
                 _currentVolumeProfile = null;
+                _mtfClosedProfiles.Clear();
+                _mtfActiveBuckets.Clear();
+                _mtfVirginPocs.Clear();
                 _reviews.Clear();
                 _latestReview = null;
                 _lastEffortSignal = null;
@@ -1860,19 +1933,31 @@ namespace NinjaTrader.NinjaScript.Indicators
                 if ((features & rule.Mask) == rule.Mask) matched.Add(rule);
             if (matched.Count == 0) return;
 
+            string mtfAlignedHits = side > 0 ? review.MtfBullHits : review.MtfBearHits;
+            int mtfBonus = (UseMultiTfProfileScoring && MultiTfVoteWeight > 0 && !string.IsNullOrEmpty(mtfAlignedHits))
+                ? MultiTfVoteWeight
+                : 0;
+            int totalVotes = matched.Count + mtfBonus;
+
             var winner = matched[0];
-            review.AgreementProposal = new ContextBrainAgreementProposal(side, matched.Count,
+            string reasonSummary = string.Join("  ·  ", AgreementReasonMasks
+                .Select(reason => (reason.Name, Count: matched.Count(rule => (rule.Mask & reason.Mask) != 0)))
+                .Where(reason => reason.Count > 0).OrderByDescending(reason => reason.Count)
+                .Select(reason => reason.Name + " " + reason.Count + "/" + matched.Count));
+            if (mtfBonus > 0)
+                reasonSummary = string.IsNullOrEmpty(reasonSummary)
+                    ? ("MTF Profile +" + mtfBonus + " (" + mtfAlignedHits + ")")
+                    : (reasonSummary + "  ·  MTF +" + mtfBonus + " (" + mtfAlignedHits + ")");
+
+            review.AgreementProposal = new ContextBrainAgreementProposal(side, totalVotes,
                     review.Close, winner.Stop, winner.Target, winner.Name, review.Time, Instrument.FullName,
-                    string.Join("  ·  ", AgreementReasonMasks
-                        .Select(reason => (reason.Name, Count: matched.Count(rule => (rule.Mask & reason.Mask) != 0)))
-                        .Where(reason => reason.Count > 0).OrderByDescending(reason => reason.Count)
-                        .Select(reason => reason.Name + " " + reason.Count + "/" + matched.Count)),
+                    reasonSummary,
                     side > 0 ? review.LongEntryReasons : review.ShortEntryReasons,
                     side > 0 ? review.LongEntryContext : review.ShortEntryContext);
-            if (matched.Count < AgreementMinimumVotes) return;
+            if (totalVotes < AgreementMinimumVotes) return;
             double stop = AgreementUseMatchedBracket ? winner.Stop : AgreementFixedStopPoints;
             double target = AgreementUseMatchedBracket ? winner.Target : AgreementFixedTargetPoints;
-            review.AgreementVotes = matched.Count;
+            review.AgreementVotes = totalVotes;
             review.AgreementEntry = review.Close;
             review.AgreementStop = Instrument.MasterInstrument.RoundToTickSize(review.Close - side * stop);
             review.AgreementTarget = Instrument.MasterInstrument.RoundToTickSize(review.Close + side * target);
@@ -2653,6 +2738,11 @@ namespace NinjaTrader.NinjaScript.Indicators
 
             UpdateInitialBalance();
             ComputeProfileAndTpo();
+            if (EnableMultiTfProfiles)
+            {
+                long epochMs = new DateTimeOffset(DateTime.SpecifyKind(Time[0], DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+                UpdateMultiTfProfiles(nyTime, epochMs, lowKey, barAsk, barBid, isSessionStart);
+            }
             if (State == State.Realtime || CurrentBar >= Bars.Count - 2)
             {
                 var profile = BuildVolumeProfile(CurrentBar);
@@ -3471,6 +3561,9 @@ namespace NinjaTrader.NinjaScript.Indicators
                         AddProfile(previous.Poc, previous.SessionVah, previous.SessionVal);
                     AddProfile(_priorPoc, _priorVah, _priorVal);
                 }
+
+                if (EnableMultiTfProfiles && UseMultiTfProfileScoring)
+                    EvaluateMultiTfProfileScoring(review, previous, ref bull, ref bear);
 
                 if (review.HvnPeak > 0 && CurrentBar > 0)
                 {
@@ -4941,6 +5034,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 
                 if ((ShowSessionVolumeProfiles || ShowSessionDeltaProfile) && ChartBars != null && ChartBars.Count > 0)
                     DrawSessionVolumeProfiles(chartControl, chartScale, rightEdge - domReserve, microFmt);
+
+                if (EnableMultiTfProfiles && ShowMultiTfProfiles && ChartBars != null && ChartBars.Count > 0)
+                    DrawMultiTfVolumeProfiles(chartControl, chartScale, rightEdge - domReserve, microFmt);
 
                 if (ChartBars != null && ChartBars.Count > 0)
                 {
@@ -6703,6 +6799,417 @@ namespace NinjaTrader.NinjaScript.Indicators
                     }
                     if (ShowSessionVolumeProfiles && !ShowSessionDeltaProfile && analysis && profile.Poc >= chartScale.MinValue && profile.Poc <= chartScale.MaxValue)
                         RenderTarget.DrawText("POC", labelFormat, new RectangleF(origin + width + 2, chartScale.GetYByValue(profile.Poc) - 6, 40, 12), poc);
+                }
+            }
+        }
+
+        private string[] ParseMtfList(string csv, string fallback)
+        {
+            string raw = string.IsNullOrWhiteSpace(csv) ? fallback : csv;
+            return raw.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+
+        private string GetMtfBucketId(string tf, DateTime nyTime)
+        {
+            DateTime tradeDate = nyTime.Hour >= 18 ? nyTime.Date.AddDays(1) : nyTime.Date;
+            string td = tradeDate.ToString("yyyy-MM-dd");
+            string cal = nyTime.ToString("yyyy-MM-dd");
+            switch (tf.ToUpperInvariant())
+            {
+                case "15M":
+                    return "15m_" + cal + "_" + nyTime.Hour.ToString("00") + ((nyTime.Minute / 15) * 15).ToString("00");
+                case "30M":
+                    return "30m_" + cal + "_" + nyTime.Hour.ToString("00") + ((nyTime.Minute / 30) * 30).ToString("00");
+                case "1H":
+                    return "1h_" + cal + "_" + nyTime.Hour.ToString("00");
+                case "4H":
+                    return "4h_" + cal + "_" + ((nyTime.Hour / 4) * 4).ToString("00");
+                case "ETH":
+                {
+                    int mins = nyTime.Hour * 60 + nyTime.Minute;
+                    bool isEth = mins >= 18 * 60 || mins < 9 * 60 + 30;
+                    return isEth ? ("ETH_" + td) : null;
+                }
+                case "RTH":
+                {
+                    int mins = nyTime.Hour * 60 + nyTime.Minute;
+                    bool isRth = mins >= 9 * 60 + 30 && mins < 17 * 60;
+                    return isRth ? ("RTH_" + td) : null;
+                }
+                case "SESSION":
+                    return "SESSION_" + td;
+                default:
+                    return null;
+            }
+        }
+
+        private void ComputeBucketVa(Dictionary<long, long> vol, Dictionary<long, long> delta,
+            out double poc, out double vah, out double val, out long totalVol, out long netDelta)
+        {
+            poc = 0; vah = 0; val = 0; totalVol = 0; netDelta = 0;
+            if (vol == null || vol.Count == 0) return;
+            var sortedKeys = vol.Keys.OrderBy(k => k).ToList();
+            long maxVol = -1, pocKey = sortedKeys[0];
+            int pocIdx = 0;
+            for (int i = 0; i < sortedKeys.Count; i++)
+            {
+                long k = sortedKeys[i], v = vol[k];
+                totalVol += v;
+                if (delta != null && delta.TryGetValue(k, out long d)) netDelta += d;
+                if (v > maxVol) { maxVol = v; pocKey = k; pocIdx = i; }
+            }
+            poc = FromTickKey(pocKey);
+            double targetVaVol = totalVol * (ValueAreaPercent / 100.0);
+            long accumVol = maxVol;
+            int lowIdx = pocIdx, highIdx = pocIdx;
+            while (accumVol < targetVaVol && (lowIdx > 0 || highIdx < sortedKeys.Count - 1))
+            {
+                long dn = (lowIdx > 0 ? vol[sortedKeys[lowIdx - 1]] : 0) + (lowIdx > 1 ? vol[sortedKeys[lowIdx - 2]] : 0);
+                long up = (highIdx < sortedKeys.Count - 1 ? vol[sortedKeys[highIdx + 1]] : 0) + (highIdx < sortedKeys.Count - 2 ? vol[sortedKeys[highIdx + 2]] : 0);
+                if (up >= dn && highIdx < sortedKeys.Count - 1) accumVol += vol[sortedKeys[++highIdx]];
+                else if (lowIdx > 0) accumVol += vol[sortedKeys[--lowIdx]];
+                else break;
+            }
+            val = FromTickKey(sortedKeys[lowIdx]);
+            vah = FromTickKey(sortedKeys[highIdx]);
+        }
+
+        private MtfProfileBucket SnapshotMtfBucket(MtfActiveBucket b, bool isDeveloping)
+        {
+            return new MtfProfileBucket
+            {
+                Tf = b.Tf,
+                BucketId = b.BucketId,
+                StartBar = b.StartBar,
+                EndBar = b.EndBar,
+                StartMs = b.StartMs,
+                EndMs = b.EndMs,
+                IsDeveloping = isDeveloping,
+                Poc = b.Poc,
+                Vah = b.Vah,
+                Val = b.Val,
+                TotalVolume = b.TotalVolume,
+                NetDelta = b.NetDelta,
+                Volume = b.Vol.OrderBy(kv => kv.Key).ToArray(),
+                Delta = new Dictionary<long, long>(b.Delta)
+            };
+        }
+
+        private void UpdateMultiTfProfiles(DateTime nyTime, long epochMs, long lowKey, long[] barAsk, long[] barBid, bool isSessionStart)
+        {
+            string[] tfs = ParseMtfList(MultiTfTimeframes, "15m,30m,1h,4h,ETH,RTH,SESSION");
+            lock (_visualLock)
+            {
+                // 1. Update causal Virgin POC mitigation BEFORE archiving any newly closed bucket from this bar transition
+                for (int i = 0; i < _mtfVirginPocs.Count; i++)
+                {
+                    var vp = _mtfVirginPocs[i];
+                    if (!vp.IsVirgin) continue;
+                    if (CurrentBar > vp.StartBar && Low[0] <= vp.Price && High[0] >= vp.Price)
+                    {
+                        vp.IsVirgin = false;
+                        vp.FilledBar = CurrentBar;
+                    }
+                }
+
+                // 2. Process each requested timeframe
+                for (int t = 0; t < tfs.Length; t++)
+                {
+                    string tf = tfs[t];
+                    string bucketId = GetMtfBucketId(tf, nyTime);
+                    _mtfActiveBuckets.TryGetValue(tf, out var active);
+
+                    bool shouldClose = active != null && (bucketId == null || !string.Equals(active.BucketId, bucketId, StringComparison.Ordinal) || (isSessionStart && string.Equals(tf, "SESSION", StringComparison.OrdinalIgnoreCase)));
+                    if (shouldClose)
+                    {
+                        if (active.Vol.Count > 0)
+                        {
+                            ComputeBucketVa(active.Vol, active.Delta, out active.Poc, out active.Vah, out active.Val, out active.TotalVolume, out active.NetDelta);
+                            _mtfClosedProfiles.Add(SnapshotMtfBucket(active, false));
+                            if (active.Poc > 0)
+                            {
+                                bool filledNow = Low[0] <= active.Poc && High[0] >= active.Poc;
+                                _mtfVirginPocs.Add(new MtfVirginPoc
+                                {
+                                    Tf = active.Tf,
+                                    BucketId = active.BucketId,
+                                    Price = active.Poc,
+                                    StartBar = active.EndBar,
+                                    FilledBar = filledNow ? CurrentBar : -1,
+                                    IsVirgin = !filledNow
+                                });
+                            }
+                        }
+                        _mtfActiveBuckets.Remove(tf);
+                        active = null;
+                    }
+
+                    if (bucketId == null) continue;
+
+                    if (active == null)
+                    {
+                        active = new MtfActiveBucket
+                        {
+                            Tf = tf,
+                            BucketId = bucketId,
+                            StartBar = CurrentBar,
+                            EndBar = CurrentBar,
+                            StartMs = epochMs,
+                            EndMs = epochMs
+                        };
+                        _mtfActiveBuckets[tf] = active;
+                    }
+
+                    active.EndBar = CurrentBar;
+                    active.EndMs = epochMs;
+
+                    for (int i = 0; i < barAsk.Length; i++)
+                    {
+                        long aVol = barAsk[i];
+                        long bVol = barBid[i];
+                        long tVol = aVol + bVol;
+                        if (tVol <= 0) continue;
+                        long k = lowKey + i;
+                        active.Vol.TryGetValue(k, out long prevV);
+                        active.Vol[k] = prevV + tVol;
+                        active.Delta.TryGetValue(k, out long prevD);
+                        active.Delta[k] = prevD + (aVol - bVol);
+                    }
+
+                    ComputeBucketVa(active.Vol, active.Delta, out active.Poc, out active.Vah, out active.Val, out active.TotalVolume, out active.NetDelta);
+                }
+            }
+        }
+
+        private void EvaluateMultiTfProfileScoring(BarReview review, BarReview previous,
+            ref DeepEffortsEngine.ContextZones bull, ref DeepEffortsEngine.ContextZones bear)
+        {
+            if (review == null || previous == null) return;
+            var scoringTfs = new HashSet<string>(ParseMtfList(MultiTfScoringTimeframes, "30m,1h,4h,ETH,RTH"), StringComparer.OrdinalIgnoreCase);
+            double prox = Math.Max(1, MultiTfProximityTicks) * TickSize;
+            var bullHits = new List<string>();
+            var bearHits = new List<string>();
+            var seenBull = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenBear = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void TestLevel(string tf, string kind, double level, DeepEffortsEngine.ContextZones zoneFlag)
+            {
+                if (!(level > 0)) return;
+                bool touchedOrNear = (review.Low <= level + prox && review.High >= level - prox);
+                if (!touchedOrNear) return;
+                string tag = tf + ":" + kind;
+                if (review.Close >= level && (previous.Close >= level - prox || review.Close > Open[0]) && review.Low <= level + prox)
+                {
+                    bull |= zoneFlag;
+                    if (seenBull.Add(tag)) bullHits.Add(tag);
+                }
+                if (review.Close <= level && (previous.Close <= level + prox || review.Close < Open[0]) && review.High >= level - prox)
+                {
+                    bear |= zoneFlag;
+                    if (seenBear.Add(tag)) bearHits.Add(tag);
+                }
+            }
+
+            lock (_visualLock)
+            {
+                // Active developing buckets (only when they have at least 2 bars of history so not purely self-referential)
+                foreach (var kv in _mtfActiveBuckets)
+                {
+                    var b = kv.Value;
+                    if (!scoringTfs.Contains(b.Tf) || b.EndBar <= b.StartBar) continue;
+                    TestLevel(b.Tf, "POC", b.Poc, DeepEffortsEngine.ContextZones.ProfilePoc);
+                    TestLevel(b.Tf, "VAH", b.Vah, DeepEffortsEngine.ContextZones.ProfileVah);
+                    TestLevel(b.Tf, "VAL", b.Val, DeepEffortsEngine.ContextZones.ProfileVal);
+                }
+
+                // Most recent closed bucket per scoring TF
+                var latestClosedByTf = new Dictionary<string, MtfProfileBucket>(StringComparer.OrdinalIgnoreCase);
+                for (int i = _mtfClosedProfiles.Count - 1; i >= 0; i--)
+                {
+                    var cp = _mtfClosedProfiles[i];
+                    if (scoringTfs.Contains(cp.Tf) && !latestClosedByTf.ContainsKey(cp.Tf))
+                        latestClosedByTf[cp.Tf] = cp;
+                }
+                foreach (var cp in latestClosedByTf.Values)
+                {
+                    TestLevel(cp.Tf, "pPOC", cp.Poc, DeepEffortsEngine.ContextZones.ProfilePoc);
+                    TestLevel(cp.Tf, "pVAH", cp.Vah, DeepEffortsEngine.ContextZones.ProfileVah);
+                    TestLevel(cp.Tf, "pVAL", cp.Val, DeepEffortsEngine.ContextZones.ProfileVal);
+                }
+
+                // Unfilled or just-filled Virgin POCs
+                for (int i = 0; i < _mtfVirginPocs.Count; i++)
+                {
+                    var vp = _mtfVirginPocs[i];
+                    if (!scoringTfs.Contains(vp.Tf)) continue;
+                    if (vp.IsVirgin || vp.FilledBar == CurrentBar)
+                        TestLevel(vp.Tf, "vPOC", vp.Price, DeepEffortsEngine.ContextZones.ProfilePoc);
+                }
+            }
+
+            review.MtfBullHits = bullHits.Count > 0 ? string.Join(",", bullHits) : null;
+            review.MtfBearHits = bearHits.Count > 0 ? string.Join(",", bearHits) : null;
+            review.MtfScoreDelta = bullHits.Count - bearHits.Count;
+        }
+
+        private SharpDX.Color GetMtfColor(string tf, byte alpha)
+        {
+            switch ((tf ?? "").ToUpperInvariant())
+            {
+                case "15M": return new SharpDX.Color((byte)56, (byte)189, (byte)248, alpha);
+                case "30M": return new SharpDX.Color((byte)45, (byte)212, (byte)191, alpha);
+                case "1H": return new SharpDX.Color((byte)129, (byte)140, (byte)248, alpha);
+                case "4H": return new SharpDX.Color((byte)245, (byte)158, (byte)11, alpha);
+                case "ETH": return new SharpDX.Color((byte)96, (byte)165, (byte)250, alpha);
+                case "RTH": return new SharpDX.Color((byte)255, (byte)209, (byte)102, alpha);
+                default: return new SharpDX.Color((byte)255, (byte)209, (byte)102, alpha);
+            }
+        }
+
+        private void DrawMultiTfVolumeProfiles(ChartControl chartControl, ChartScale chartScale, float rightBound,
+            SharpDX.DirectWrite.TextFormat labelFormat)
+        {
+            int first = ChartBars.FromIndex, last = ChartBars.ToIndex;
+            List<MtfProfileBucket> buckets = new List<MtfProfileBucket>();
+            List<MtfVirginPoc> vpocs;
+            lock (_visualLock)
+            {
+                for (int i = 0; i < _mtfClosedProfiles.Count; i++)
+                {
+                    var p = _mtfClosedProfiles[i];
+                    if (p.EndBar >= first && p.StartBar <= last) buckets.Add(p);
+                }
+                foreach (var kv in _mtfActiveBuckets)
+                {
+                    var a = kv.Value;
+                    if (a.Vol.Count > 0 && a.EndBar >= first && a.StartBar <= last)
+                        buckets.Add(SnapshotMtfBucket(a, true));
+                }
+                vpocs = _mtfVirginPocs.Where(v => v.StartBar <= last && (v.IsVirgin || v.FilledBar >= first)).ToList();
+            }
+
+            if (buckets.Count == 0 && vpocs.Count == 0) return;
+
+            float tickHeight = Math.Abs(chartScale.GetYByValue(chartScale.MinValue + TickSize) - chartScale.GetYByValue(chartScale.MinValue));
+            int ticksPerRow = Math.Max(1, (int)Math.Ceiling(3f / Math.Max(0.01f, tickHeight)));
+            var tfOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SESSION"] = 0, ["4H"] = 1, ["ETH"] = 2, ["RTH"] = 3, ["1H"] = 4, ["30M"] = 5, ["15M"] = 6
+            };
+            buckets.Sort((a, b) => (tfOrder.TryGetValue(a.Tf, out int oa) ? oa : 9).CompareTo(tfOrder.TryGetValue(b.Tf, out int ob) ? ob : 9));
+
+            using (var buyBrush = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color(73, 203, 162, 110)))
+            using (var sellBrush = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color(233, 108, 115, 110)))
+            using (var dashStyle = new SharpDX.Direct2D1.StrokeStyle(RenderTarget.Factory, new SharpDX.Direct2D1.StrokeStyleProperties { DashStyle = SharpDX.Direct2D1.DashStyle.Dash }))
+            {
+                foreach (var p in buckets)
+                {
+                    if (p.Volume == null || p.Volume.Length == 0) continue;
+                    bool isSessionRightRail = string.Equals(p.Tf, "SESSION", StringComparison.OrdinalIgnoreCase);
+                    if (isSessionRightRail && !p.IsDeveloping) continue;
+
+                    var rows = p.Volume.GroupBy(v => v.Key / ticksPerRow)
+                        .Select(g => new
+                        {
+                            Key = g.Key,
+                            Volume = g.Sum(v => v.Value),
+                            Delta = g.Sum(v => p.Delta != null && p.Delta.TryGetValue(v.Key, out long d) ? d : 0)
+                        }).ToArray();
+                    long maxVol = rows.Max(r => r.Volume);
+                    if (maxVol <= 0) continue;
+                    long peakDelta = rows.Max(r => Math.Abs(r.Delta));
+
+                    using (var baseBrush = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, GetMtfColor(p.Tf, 46)))
+                    using (var vaBrush = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, GetMtfColor(p.Tf, 92)))
+                    using (var pocBrush = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, GetMtfColor(p.Tf, 210)))
+                    {
+                        if (isSessionRightRail)
+                        {
+                            float railWidth = 68f;
+                            float railRight = rightBound - 6f;
+                            foreach (var row in rows)
+                            {
+                                double price = FromTickKey(row.Key * ticksPerRow);
+                                if (price < chartScale.MinValue - ticksPerRow * TickSize || price > chartScale.MaxValue) continue;
+                                float y = chartScale.GetYByValue(price + ticksPerRow * TickSize);
+                                float h = Math.Max(1f, chartScale.GetYByValue(price) - y - 1f);
+                                float w = railWidth * row.Volume / maxVol;
+                                bool inVa = price >= p.Val && price <= p.Vah;
+                                RenderTarget.FillRectangle(new RectangleF(railRight - w, y, w, h), inVa ? vaBrush : baseBrush);
+                                if (ShowSessionDeltaProfile && row.Delta != 0 && peakDelta > 0)
+                                {
+                                    float dw = (railWidth * 0.45f) * Math.Abs(row.Delta) / peakDelta;
+                                    RenderTarget.FillRectangle(new RectangleF(railRight - dw, y, Math.Max(1f, dw), h), row.Delta > 0 ? buyBrush : sellBrush);
+                                }
+                            }
+                            if (p.Poc >= chartScale.MinValue && p.Poc <= chartScale.MaxValue)
+                            {
+                                float py = chartScale.GetYByValue(p.Poc);
+                                RenderTarget.DrawLine(new Vector2(railRight - railWidth, py), new Vector2(railRight, py), pocBrush, 1.5f);
+                            }
+                        }
+                        else
+                        {
+                            float origin = p.StartBar < first ? (float)chartControl.CanvasLeft : chartControl.GetXByBarIndex(ChartBars, p.StartBar);
+                            float end = Math.Min(rightBound - 78f, chartControl.GetXByBarIndex(ChartBars, Math.Min(last, p.EndBar)));
+                            float span = Math.Max(0f, end - origin);
+                            float width = Math.Min(86f, span * 0.36f);
+                            if (width < 10f) continue;
+
+                            foreach (var row in rows)
+                            {
+                                double price = FromTickKey(row.Key * ticksPerRow);
+                                if (price < chartScale.MinValue - ticksPerRow * TickSize || price > chartScale.MaxValue) continue;
+                                float y = chartScale.GetYByValue(price + ticksPerRow * TickSize);
+                                float h = Math.Max(1f, chartScale.GetYByValue(price) - y - 1f);
+                                float w = width * row.Volume / maxVol;
+                                bool inVa = price >= p.Val && price <= p.Vah;
+                                RenderTarget.FillRectangle(new RectangleF(origin, y, w, h), inVa ? vaBrush : baseBrush);
+                                if (ShowSessionDeltaProfile && row.Delta != 0 && peakDelta > 0)
+                                {
+                                    float dw = (width * 0.48f) * Math.Abs(row.Delta) / peakDelta;
+                                    RenderTarget.FillRectangle(new RectangleF(origin, y, Math.Max(1f, dw), h), row.Delta > 0 ? buyBrush : sellBrush);
+                                }
+                            }
+
+                            if (p.Poc >= chartScale.MinValue && p.Poc <= chartScale.MaxValue)
+                            {
+                                float py = chartScale.GetYByValue(p.Poc);
+                                RenderTarget.DrawLine(new Vector2(origin, py), new Vector2(end, py), pocBrush, 1.4f);
+                                RenderTarget.DrawText(p.Tf + " POC", labelFormat, new RectangleF(origin + 2, py - 11, 56, 11), pocBrush);
+                            }
+                            if (p.Vah >= chartScale.MinValue && p.Vah <= chartScale.MaxValue)
+                            {
+                                float vy = chartScale.GetYByValue(p.Vah);
+                                RenderTarget.DrawLine(new Vector2(origin, vy), new Vector2(end, vy), vaBrush, 1f, dashStyle);
+                            }
+                            if (p.Val >= chartScale.MinValue && p.Val <= chartScale.MaxValue)
+                            {
+                                float vy = chartScale.GetYByValue(p.Val);
+                                RenderTarget.DrawLine(new Vector2(origin, vy), new Vector2(end, vy), vaBrush, 1f, dashStyle);
+                            }
+                        }
+                    }
+                }
+
+                // Draw Virgin POC extensions
+                foreach (var vp in vpocs)
+                {
+                    if (vp.Price < chartScale.MinValue || vp.Price > chartScale.MaxValue) continue;
+                    float x1 = vp.StartBar < first ? (float)chartControl.CanvasLeft : chartControl.GetXByBarIndex(ChartBars, vp.StartBar);
+                    float x2 = vp.IsVirgin ? (rightBound - 78f) : chartControl.GetXByBarIndex(ChartBars, Math.Min(last, vp.FilledBar));
+                    if (x2 <= x1) continue;
+                    float py = chartScale.GetYByValue(vp.Price);
+                    using (var vpBrush = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, GetMtfColor(vp.Tf, vp.IsVirgin ? (byte)215 : (byte)95)))
+                    {
+                        RenderTarget.DrawLine(new Vector2(x1, py), new Vector2(x2, py), vpBrush, vp.IsVirgin ? 1.4f : 1f, dashStyle);
+                        if (vp.IsVirgin)
+                            RenderTarget.DrawText(vp.Tf + " vPOC", labelFormat, new RectangleF(Math.Max(x1, x2 - 64), py - 11, 64, 11), vpBrush);
+                    }
                 }
             }
         }

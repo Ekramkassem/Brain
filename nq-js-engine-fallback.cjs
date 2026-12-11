@@ -384,11 +384,325 @@ const REGIME_LABELS = {
   FailedAuctionDown: 'FAILED AUC DN'
 };
 
+const NY_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false
+});
+
+function getNyParts(epochMs) {
+  const parts = NY_FMT.formatToParts(new Date(epochMs));
+  let y = 1970, m = 1, d = 1, h = 0, min = 0;
+  for (const p of parts) {
+    if (p.type === 'year') y = Number(p.value);
+    else if (p.type === 'month') m = Number(p.value);
+    else if (p.type === 'day') d = Number(p.value);
+    else if (p.type === 'hour') h = Number(p.value) % 24;
+    else if (p.type === 'minute') min = Number(p.value);
+  }
+  const pad2 = n => String(n).padStart(2, '0');
+  const cal = `${y}-${pad2(m)}-${pad2(d)}`;
+  let td = cal;
+  if (h >= 18) {
+    const next = new Date(Date.UTC(y, m - 1, d + 1));
+    td = `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-${pad2(next.getUTCDate())}`;
+  }
+  return { cal, td, h, min, pad2 };
+}
+
+function getMtfBucketId(tf, epochMs) {
+  const { cal, td, h, min, pad2 } = getNyParts(epochMs);
+  const up = String(tf || '').toUpperCase();
+  const mins = h * 60 + min;
+  if (up === '15M') return `15m_${cal}_${pad2(h)}${pad2(Math.floor(min / 15) * 15)}`;
+  if (up === '30M') return `30m_${cal}_${pad2(h)}${pad2(Math.floor(min / 30) * 30)}`;
+  if (up === '1H') return `1h_${cal}_${pad2(h)}`;
+  if (up === '4H') return `4h_${cal}_${pad2(Math.floor(h / 4) * 4)}`;
+  if (up === 'ETH') return (mins >= 18 * 60 || mins < 9 * 60 + 30) ? `ETH_${td}` : null;
+  if (up === 'RTH') return (mins >= 9 * 60 + 30 && mins < 17 * 60) ? `RTH_${td}` : null;
+  if (up === 'SESSION') return `SESSION_${td}`;
+  return null;
+}
+
+function computeMtfBucketVa(volMap, deltaMap, vaPercent = 70) {
+  if (!volMap || volMap.size === 0) {
+    return { poc: 0, vah: 0, val: 0, totalVolume: 0, netDelta: 0 };
+  }
+  const sortedKeys = Array.from(volMap.keys()).sort((a, b) => a - b);
+  let totalVolume = 0;
+  let netDelta = 0;
+  let maxVol = -1;
+  let pocKey = sortedKeys[0];
+  let pocIdx = 0;
+  for (let i = 0; i < sortedKeys.length; i++) {
+    const k = sortedKeys[i];
+    const v = volMap.get(k) || 0;
+    totalVolume += v;
+    netDelta += deltaMap.get(k) || 0;
+    if (v > maxVol) {
+      maxVol = v;
+      pocKey = k;
+      pocIdx = i;
+    }
+  }
+  const target = totalVolume * (Math.max(10, Math.min(99, vaPercent)) / 100);
+  let accum = maxVol;
+  let lowIdx = pocIdx;
+  let highIdx = pocIdx;
+  while (accum < target && (lowIdx > 0 || highIdx < sortedKeys.length - 1)) {
+    const dn = (lowIdx > 0 ? volMap.get(sortedKeys[lowIdx - 1]) : 0) + (lowIdx > 1 ? volMap.get(sortedKeys[lowIdx - 2]) : 0);
+    const up = (highIdx < sortedKeys.length - 1 ? volMap.get(sortedKeys[highIdx + 1]) : 0) + (highIdx < sortedKeys.length - 2 ? volMap.get(sortedKeys[highIdx + 2]) : 0);
+    if (up >= dn && highIdx < sortedKeys.length - 1) {
+      highIdx++;
+      accum += volMap.get(sortedKeys[highIdx]) || 0;
+    } else if (lowIdx > 0) {
+      lowIdx--;
+      accum += volMap.get(sortedKeys[lowIdx]) || 0;
+    } else {
+      break;
+    }
+  }
+  return {
+    poc: pocKey / 4,
+    vah: sortedKeys[highIdx] / 4,
+    val: sortedKeys[lowIdx] / 4,
+    totalVolume,
+    netDelta
+  };
+}
+
+function parseMtfTfList(raw, fallback) {
+  const src = (raw && String(raw).trim()) ? String(raw) : fallback;
+  const seen = new Set();
+  const out = [];
+  for (const part of src.split(/[,;\s]+/)) {
+    const t = part.trim();
+    if (!t) continue;
+    const key = t.toUpperCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function parseBoolSetting(val, fallback) {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'boolean') return val;
+  const s = String(val).trim().toLowerCase();
+  if (s === 'true' || s === '1' || s === 'yes') return true;
+  if (s === 'false' || s === '0' || s === 'no') return false;
+  return fallback;
+}
+
+class MultiTfProfileTracker {
+  constructor(opts = {}) {
+    this.enabled = opts.enabled !== false;
+    this.timeframes = parseMtfTfList(opts.timeframes, '15m,30m,1h,4h,ETH,RTH,SESSION');
+    this.scoringTfs = new Set(parseMtfTfList(opts.scoringTimeframes, '30m,1h,4h,ETH,RTH').map(t => t.toUpperCase()));
+    this.vaPercent = Number(opts.vaPercent) || 70;
+    this.proximity = Math.max(1, Number(opts.proximityTicks) || 8) * 0.25;
+    this.useScoring = opts.useScoring !== false;
+    this.voteWeight = Math.max(0, Number(opts.voteWeight ?? 1));
+    this.closedProfiles = [];
+    this.activeBuckets = new Map();
+    this.virginPocs = [];
+  }
+
+  snapshotBucket(b, isDeveloping) {
+    const rows = Array.from(b.vol.entries())
+      .sort((a, c) => a[0] - c[0])
+      .map(([tick, vol]) => [tick / 4, vol, b.delta.get(tick) || 0]);
+    return {
+      tf: b.tf,
+      bucketId: b.bucketId,
+      startBar: b.startBar,
+      endBar: b.endBar,
+      startMs: b.startMs,
+      endMs: b.endMs,
+      isDeveloping,
+      poc: b.poc,
+      vah: b.vah,
+      val: b.val,
+      totalVolume: b.totalVolume,
+      netDelta: b.netDelta,
+      rows
+    };
+  }
+
+  updateBar(bar, globalBar, prevBar) {
+    if (!this.enabled) {
+      return { bullHits: [], bearHits: [], bullSources: [], bearSources: [], scoreDelta: 0 };
+    }
+
+    // 1. Update causal Virgin POC mitigation BEFORE closing new buckets
+    for (const vp of this.virginPocs) {
+      if (!vp.isVirgin) continue;
+      if (globalBar > vp.startBar && bar.low <= vp.price && bar.high >= vp.price) {
+        vp.isVirgin = false;
+        vp.filledBar = globalBar;
+      }
+    }
+
+    // 2. Bucket rollover and tick accumulation
+    const lowTick = Math.round(bar.low * 4);
+    const hasFp = Array.isArray(bar.footprint) && bar.footprint.length > 0;
+    for (const tf of this.timeframes) {
+      const bucketId = getMtfBucketId(tf, bar.epochMs);
+      let active = this.activeBuckets.get(tf) || null;
+      if (active && (!bucketId || active.bucketId !== bucketId)) {
+        if (active.vol.size > 0) {
+          const stats = computeMtfBucketVa(active.vol, active.delta, this.vaPercent);
+          Object.assign(active, stats);
+          this.closedProfiles.push(this.snapshotBucket(active, false));
+          if (active.poc > 0) {
+            const filledNow = bar.low <= active.poc && bar.high >= active.poc;
+            this.virginPocs.push({
+              tf: active.tf,
+              bucketId: active.bucketId,
+              price: active.poc,
+              startBar: active.endBar,
+              filledBar: filledNow ? globalBar : -1,
+              isVirgin: !filledNow
+            });
+          }
+        }
+        this.activeBuckets.delete(tf);
+        active = null;
+      }
+
+      if (!bucketId) continue;
+      if (!active) {
+        active = {
+          tf,
+          bucketId,
+          startBar: globalBar,
+          endBar: globalBar,
+          startMs: bar.epochMs,
+          endMs: bar.epochMs,
+          vol: new Map(),
+          delta: new Map(),
+          poc: 0,
+          vah: 0,
+          val: 0,
+          totalVolume: 0,
+          netDelta: 0
+        };
+        this.activeBuckets.set(tf, active);
+      }
+
+      active.endBar = globalBar;
+      active.endMs = bar.epochMs;
+
+      if (hasFp) {
+        for (const [offset, bid, unknown, ask] of bar.footprint) {
+          const tVol = (bid || 0) + (unknown || 0) + (ask || 0);
+          if (tVol <= 0) continue;
+          const k = lowTick + offset;
+          active.vol.set(k, (active.vol.get(k) || 0) + tVol);
+          active.delta.set(k, (active.delta.get(k) || 0) + ((ask || 0) - (bid || 0)));
+        }
+      } else if ((bar.volume || 0) > 0) {
+        // Fallback when bar has OHLCV without granular footprint rows
+        const midTick = Math.round(((bar.high + bar.low + bar.close) / 3) * 4);
+        active.vol.set(midTick, (active.vol.get(midTick) || 0) + bar.volume);
+        active.delta.set(midTick, (active.delta.get(midTick) || 0) + (bar.delta || 0));
+      }
+
+      const stats = computeMtfBucketVa(active.vol, active.delta, this.vaPercent);
+      Object.assign(active, stats);
+    }
+
+    // 3. Evaluate MTF profile proximity scoring for BRAIN confluence
+    const bullHits = [];
+    const bearHits = [];
+    const bullSources = new Set();
+    const bearSources = new Set();
+    if (this.useScoring && prevBar) {
+      const seenBull = new Set();
+      const seenBear = new Set();
+      const prox = this.proximity;
+      const testLevel = (tf, kind, level, sourceName) => {
+        if (!(level > 0)) return;
+        if (bar.low > level + prox || bar.high < level - prox) return;
+        const tag = `${tf}:${kind}`;
+        if (bar.close >= level && (prevBar.close >= level - prox || bar.close > bar.open) && bar.low <= level + prox) {
+          bullSources.add(sourceName);
+          if (!seenBull.has(tag)) { seenBull.add(tag); bullHits.push(tag); }
+        }
+        if (bar.close <= level && (prevBar.close <= level + prox || bar.close < bar.open) && bar.high >= level - prox) {
+          bearSources.add(sourceName);
+          if (!seenBear.has(tag)) { seenBear.add(tag); bearHits.push(tag); }
+        }
+      };
+
+      for (const b of this.activeBuckets.values()) {
+        if (!this.scoringTfs.has(b.tf.toUpperCase()) || b.endBar <= b.startBar) continue;
+        testLevel(b.tf, 'POC', b.poc, 'ProfilePoc');
+        testLevel(b.tf, 'VAH', b.vah, 'ProfileVah');
+        testLevel(b.tf, 'VAL', b.val, 'ProfileVal');
+      }
+
+      const latestClosed = new Map();
+      for (let i = this.closedProfiles.length - 1; i >= 0; i--) {
+        const cp = this.closedProfiles[i];
+        const key = cp.tf.toUpperCase();
+        if (this.scoringTfs.has(key) && !latestClosed.has(key)) latestClosed.set(key, cp);
+      }
+      for (const cp of latestClosed.values()) {
+        testLevel(cp.tf, 'pPOC', cp.poc, 'ProfilePoc');
+        testLevel(cp.tf, 'pVAH', cp.vah, 'ProfileVah');
+        testLevel(cp.tf, 'pVAL', cp.val, 'ProfileVal');
+      }
+
+      for (const vp of this.virginPocs) {
+        if (!this.scoringTfs.has(vp.tf.toUpperCase())) continue;
+        if (vp.isVirgin || vp.filledBar === globalBar) {
+          testLevel(vp.tf, 'vPOC', vp.price, 'ProfilePoc');
+        }
+      }
+    }
+
+    return {
+      bullHits,
+      bearHits,
+      bullSources: Array.from(bullSources),
+      bearSources: Array.from(bearSources),
+      scoreDelta: bullHits.length - bearHits.length
+    };
+  }
+
+  exportState() {
+    const profiles = [...this.closedProfiles];
+    for (const active of this.activeBuckets.values()) {
+      if (active.vol.size > 0) profiles.push(this.snapshotBucket(active, true));
+    }
+    return {
+      mtfProfiles: profiles,
+      mtfVpocs: this.virginPocs.map(vp => ({ ...vp }))
+    };
+  }
+}
+
 function runJsEngineOnBars(date, columns, rows, settingsMap, rules, options = {}) {
   const t0 = Date.now();
   const structureSettings = settingsMapToStructureSettings(settingsMap);
   const minVotes = Math.max(1, Number(settingsMap?.AgreementMinimumVotes) || 5);
   const barOffset = Number(options.barOffset || 0);
+  const mtfTracker = new MultiTfProfileTracker({
+    enabled: parseBoolSetting(settingsMap?.EnableMultiTfProfiles, true),
+    timeframes: settingsMap?.MultiTfTimeframes || '15m,30m,1h,4h,ETH,RTH,SESSION',
+    scoringTimeframes: settingsMap?.MultiTfScoringTimeframes || '30m,1h,4h,ETH,RTH',
+    vaPercent: Number(settingsMap?.ValueAreaPercent) || 70,
+    proximityTicks: Number(settingsMap?.MultiTfProximityTicks) || 8,
+    useScoring: parseBoolSetting(settingsMap?.UseMultiTfProfileScoring, true),
+    voteWeight: settingsMap?.MultiTfVoteWeight != null ? Number(settingsMap.MultiTfVoteWeight) : 1
+  });
 
   let prevBar = null;
   let prevTape = null;
@@ -455,6 +769,17 @@ function runJsEngineOnBars(date, columns, rows, settingsMap, rules, options = {}
     const early = earlyAbsorption(inputs, history, { lookback: 5, multiplier: 1.25, clusterPercent: 30 });
     const localRegime = regime.add(bar, profileLevels, structure, inputs, history, early);
     const context = contextZones.add(bar, inputs, profileLevels, structure, regime, tape);
+    const mtfEval = mtfTracker.updateBar(bar, globalBar, prevBar);
+    if (mtfEval.bullSources.length) {
+      for (const s of mtfEval.bullSources) {
+        if (!context.bull.includes(s)) context.bull.push(s);
+      }
+    }
+    if (mtfEval.bearSources.length) {
+      for (const s of mtfEval.bearSources) {
+        if (!context.bear.includes(s)) context.bear.push(s);
+      }
+    }
     const candidates = candidateEngine.add(bar, inputs, zones, context, cvd, patterns);
 
     history.push(inputs);
@@ -593,7 +918,7 @@ function runJsEngineOnBars(date, columns, rows, settingsMap, rules, options = {}
     }
 
     // Resolve agreement & deferred confirmation
-    const proposed = rules.length
+    const rawProposed = rules.length
       ? resolveAgreement(
           {
             Score: candidates.score,
@@ -604,6 +929,14 @@ function runJsEngineOnBars(date, columns, rows, settingsMap, rules, options = {}
           (_, side) => computeGeneratedFeatures(bar, tape, heavy, structureRead, patterns, candidates, localRegime, side)
         )
       : null;
+
+    let proposed = rawProposed;
+    if (proposed && mtfTracker.useScoring && mtfTracker.voteWeight > 0) {
+      const aligned = proposed.side > 0 ? mtfEval.bullHits : mtfEval.bearHits;
+      if (aligned.length > 0) {
+        proposed = { ...proposed, votes: proposed.votes + mtfTracker.voteWeight, mtfAligned: aligned };
+      }
+    }
 
     const stamp = new Date(bar.epochMs + 7200000).toISOString().slice(0, 23);
     const deferred = watch.advance(idx, stamp, bar, links, proposed);
@@ -802,6 +1135,11 @@ function runJsEngineOnBars(date, columns, rows, settingsMap, rules, options = {}
       earlyAbsSignal: earlyDir,
       retest50Signal: retestHit,
       stopRunSignal: 0,
+      mtfContext: {
+        bullHits: mtfEval.bullHits,
+        bearHits: mtfEval.bearHits,
+        scoreDelta: mtfEval.scoreDelta
+      },
       hud
     });
 
@@ -826,6 +1164,8 @@ function runJsEngineOnBars(date, columns, rows, settingsMap, rules, options = {}
       }]
     : [];
 
+  const { mtfProfiles, mtfVpocs } = mtfTracker.exportState();
+
   return {
     date,
     settingsFrom: date,
@@ -842,6 +1182,8 @@ function runJsEngineOnBars(date, columns, rows, settingsMap, rules, options = {}
       pocs: []
     },
     profiles: sessionProfile,
+    mtfProfiles,
+    mtfVpocs,
     hvn: {
       nodes: Array.from(trackedHvnNodes.values()),
       histograms: []
@@ -881,6 +1223,10 @@ function runJsEngineForLiveRows(date, rows, settingsMap, settingsDir, options = 
 
 module.exports = {
   getSchemaFromCSharp,
+  runJsEngineOnBars,
   runJsEngineForBarFile,
-  runJsEngineForLiveRows
+  runJsEngineForLiveRows,
+  MultiTfProfileTracker,
+  getMtfBucketId,
+  computeMtfBucketVa
 };

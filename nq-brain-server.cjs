@@ -43,6 +43,7 @@ const {
   runJsEngineForBarFile,
   runJsEngineForLiveRows
 } = require('./nq-js-engine-fallback.cjs');
+const { handleResearchRoute, shutdownResearchBridge } = require('./research/routes.cjs');
 
 const ROOT = __dirname;
 const APP_DIR = path.join(ROOT, 'app');
@@ -231,6 +232,8 @@ function buildQuickLiveSession(sessionDate) {
     frames,
     zones: {},
     profiles: [],
+    mtfProfiles: [],
+    mtfVpocs: [],
     stopProfile: [],
     fills: []
   };
@@ -786,6 +789,8 @@ async function runLiveEngineUpdateAsync(sessionDate) {
       if (wRes.delta?.zones) sess.zones = wRes.delta.zones;
       if (wRes.delta?.hvn !== undefined) sess.hvn = wRes.delta.hvn;
       if (wRes.delta?.profiles) sess.profiles = wRes.delta.profiles;
+      if (wRes.delta?.mtfProfiles) sess.mtfProfiles = wRes.delta.mtfProfiles;
+      if (wRes.delta?.mtfVpocs) sess.mtfVpocs = wRes.delta.mtfVpocs;
       if (wRes.delta?.cvdDraws) sess.cvdDraws = wRes.delta.cvdDraws;
       sess.fills = simulateBarFills(sess.frames);
       if (sess.coverage) sess.coverage.closedBars = sess.frames.length;
@@ -814,6 +819,8 @@ async function runLiveEngineUpdateAsync(sessionDate) {
         zones: sess.zones,
         hvn: sess.hvn,
         profiles: sess.profiles,
+        mtfProfiles: sess.mtfProfiles || [],
+        mtfVpocs: sess.mtfVpocs || [],
         cvdDraws: sess.cvdDraws || [],
         fills: sess.fills,
         stopProfileDelta: newFrames.flatMap((fr, k) => {
@@ -926,6 +933,8 @@ async function runLiveEngineUpdateAsync(sessionDate) {
       if (wCatch.delta?.zones) session.zones = wCatch.delta.zones;
       if (wCatch.delta?.hvn !== undefined) session.hvn = wCatch.delta.hvn;
       if (wCatch.delta?.profiles) session.profiles = wCatch.delta.profiles;
+      if (wCatch.delta?.mtfProfiles) session.mtfProfiles = wCatch.delta.mtfProfiles;
+      if (wCatch.delta?.mtfVpocs) session.mtfVpocs = wCatch.delta.mtfVpocs;
       if (wCatch.delta?.cvdDraws) session.cvdDraws = wCatch.delta.cvdDraws;
       session.fills = simulateBarFills(session.frames);
       if (session.coverage) session.coverage.closedBars = session.frames.length;
@@ -1502,6 +1511,7 @@ function buildFrameFromHostBar(date, b, idx, markersByBar, fpIndex = null, cvdMa
     earlyAbsSignal: b.earlyAbsSignal ?? 0,
     retest50Signal: b.retest50Signal ?? 0,
     stopRunSignal: b.stopRunSignal ?? 0,
+    mtfContext: b.mtfContext ?? null,
     hud: b.hud ?? null
   };
 }
@@ -1749,6 +1759,8 @@ function buildSessionFromHostOutput(date, engine, activeSettings, sourceLabel, f
     frames,
     zones: engine.zones || {},
     profiles: engine.profiles || [],
+    mtfProfiles: engine.mtfProfiles || [],
+    mtfVpocs: engine.mtfVpocs || [],
     hvn: engine.hvn || null,
     cvdDraws: engine.cvdDraws || [],
     stopProfile: stopProfileChanges,
@@ -2030,9 +2042,12 @@ function proxyToRemoteApi(req, res, parsedUrl) {
     'ngrok-skip-browser-warning': 'true',
     'user-agent': 'OrderFlowBrainStudio-Proxy/1.0'
   };
+  const isResearchStream = apiPath === '/api/research/chat/stream';
   if (req.headers['content-type']) reqHeaders['content-type'] = req.headers['content-type'];
   if (req.headers['accept']) reqHeaders['accept'] = req.headers['accept'];
-  if (req.headers['accept-encoding'] && apiPath !== '/api/live/stream') {
+  if (req.headers['authorization']) reqHeaders['authorization'] = req.headers['authorization'];
+  if (req.headers['x-brain-research-token']) reqHeaders['x-brain-research-token'] = req.headers['x-brain-research-token'];
+  if (req.headers['accept-encoding'] && apiPath !== '/api/live/stream' && !isResearchStream) {
     reqHeaders['accept-encoding'] = req.headers['accept-encoding'];
   }
   if (req.headers['content-length']) reqHeaders['content-length'] = req.headers['content-length'];
@@ -2045,7 +2060,7 @@ function proxyToRemoteApi(req, res, parsedUrl) {
       const status = upstreamRes.statusCode || 502;
       const ct = String(upstreamRes.headers['content-type'] || '').toLowerCase();
       const ngrokCode = upstreamRes.headers['ngrok-error-code'] || '';
-      const isSse = apiPath === '/api/live/stream';
+      const isSse = apiPath === '/api/live/stream' || isResearchStream || ct.includes('text/event-stream');
       const isHtmlError = ct.includes('text/html') || Boolean(ngrokCode) || (status >= 400 && !ct.includes('application/json'));
 
       if (isHtmlError && (!isSse || status >= 400 || ngrokCode)) {
@@ -2110,8 +2125,8 @@ function proxyToRemoteApi(req, res, parsedUrl) {
 
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, ngrok-skip-browser-warning');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Brain-Research-Token, ngrok-skip-browser-warning');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
   const p = url.pathname;
@@ -2124,6 +2139,13 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/health' && req.method === 'GET') {
       const hasExe = fs.existsSync(HOST_EXE);
       return sendJson(res, 200, { ok: true, hostExe: hasExe, engine: hasExe ? 'csharp' : 'js-fallback', root: ROOT });
+    }
+
+    // ==================== AI RESEARCH AGENT ROUTES (MCP-CONNECTED) ====================
+    if (p.startsWith('/api/research')) {
+      const boundPort = server.address()?.port || DEFAULT_PORT;
+      const handled = await handleResearchRoute(req, res, url, { serverPort: boundPort });
+      if (handled) return;
     }
 
     // ==================== LIVE RITHMIC / SIMULATOR ROUTES ====================
@@ -2754,3 +2776,9 @@ server.listen(DEFAULT_PORT, HOST, () => {
   console.log(`OrderFlow Brain Studio running at http://${HOST}:${DEFAULT_PORT} (${mode})`);
   try { if (fs.existsSync(HOST_EXE)) ensureBrainWorker(); } catch {}
 });
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    shutdownResearchBridge().finally(() => process.exit(0));
+  });
+}

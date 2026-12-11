@@ -12,6 +12,7 @@ const STOP_GRID = [4, 6, 8, 10, 12, 14, 16, 19, 22, 26, 30, 35, 40];
 const TARGET_GRID = [4, 6, 8, 10, 12, 15, 19, 22, 26, 30, 35, 40, 45, 50];
 const FEE_PTS = 0.25;
 const MAX_COMBOS = 1500;
+const indicatorsEngine = require('./app/indicators-engine.js');
 
 const cairoPartsFmt = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Africa/Cairo',
@@ -80,6 +81,8 @@ function prepareDataset(sessions, horizon = '15m') {
   const sessionList = [];
   const signals = [];
 
+  let prevSessionSummary = null;
+
   for (let sIdx = 0; sIdx < sessions.length; sIdx++) {
     const sess = sessions[sIdx];
     const frames = (sess?.frames || []).filter(f => f && !f.isForming && Array.isArray(f.bar));
@@ -89,6 +92,9 @@ function prepareDataset(sessions, horizon = '15m') {
     const date = sess.date || frames[0]?.traceId?.split(':')[1] || `Session-${sIdx + 1}`;
     const mySessIdx = sessionList.length;
     sessionList.push({ date, bars: n });
+
+    const indSigRes = indicatorsEngine.computeCanonicalSignalsForSession(frames, { priorSession: prevSessionSummary });
+    prevSessionSummary = indicatorsEngine.summarizePriorSession(sess);
 
     const barToIdx = new Map();
     for (let i = 0; i < n; i++) {
@@ -192,6 +198,13 @@ function prepareDataset(sessions, horizon = '15m') {
         else if (kind === 'Sweep' || kind === 'AggressiveSweep') setSide(dir, 'SWEEP');
       }
 
+      const coreSides = new Set(sides.keys());
+      const indBar = indSigRes.barData[i];
+      if (indBar) {
+        for (const t of indBar.bullTriggers) setSide(1, t);
+        for (const t of indBar.bearTriggers) setSide(-1, t);
+      }
+
       if (!sides.size) continue;
 
       const entryTime = f.bar[0];
@@ -205,8 +218,17 @@ function prepareDataset(sessions, horizon = '15m') {
       // Precompute forward exit bars once per (session, bar) for both sides?
       // Better: per candidate signal (only ~600-2000 signals total across all sessions!)
       for (const [side, primaryRule] of sides.entries()) {
-        const tags = new Set(['All accepted']);
+        const tags = new Set();
+        if (coreSides.has(side)) tags.add('All accepted');
         tags.add(primaryRule);
+        if (indBar) {
+          const indTrigs = side > 0 ? indBar.bullTriggers : indBar.bearTriggers;
+          const indSideCtx = side > 0 ? indBar.bullTags : indBar.bearTags;
+          if (indTrigs.length) tags.add('IND:All Signals');
+          for (const t of indTrigs) tags.add(t);
+          for (const c of indBar.allTags) tags.add(c);
+          for (const c of indSideCtx) tags.add(c);
+        }
 
         if (f.agreement || (f.proposed?.votes || 0) >= 5) tags.add('★ Agreement');
         if (f.deferred) tags.add('Deferred');
@@ -394,6 +416,28 @@ function prepareDataset(sessions, horizon = '15m') {
   signals.sort((a, b) => a.signalTime - b.signalTime || a.sessionIdx - b.sessionIdx || a.localIndex - b.localIndex);
   for (let i = 0; i < signals.length; i++) signals[i].idx = i;
 
+  // Flat typed-array shadow tables for ultra-fast grid evaluation (zero object lookups / allocations)
+  const N = signals.length;
+  const S = STOP_GRID.length;
+  const T = TARGET_GRID.length;
+  const sigSession = new Uint16Array(N);
+  const sigPeriod = new Int8Array(N);
+  const sigLocal = new Int32Array(N);
+  const sigTimeoutBar = new Int32Array(N);
+  const sigTimeoutNet = new Float64Array(N);
+  const sigStopHit = new Int32Array(N * S);
+  const sigTargetHit = new Int32Array(N * T);
+  for (let i = 0; i < N; i++) {
+    const s = signals[i];
+    sigSession[i] = s.sessionIdx;
+    sigPeriod[i] = s.period;
+    sigLocal[i] = s.localIndex;
+    sigTimeoutBar[i] = s.timeoutBar;
+    sigTimeoutNet[i] = s.timeoutNet;
+    sigStopHit.set(s.stopHitBar, i * S);
+    sigTargetHit.set(s.targetHitBar, i * T);
+  }
+
   // Build deduplicated 1-atom, 2-atom, and 3-atom combinations
   const combos = buildCombinations(signals);
   const comboMap = new Map(combos.map(c => [c.name, c]));
@@ -405,7 +449,15 @@ function prepareDataset(sessions, horizon = '15m') {
     totalBars: sessionList.reduce((a, b) => a + b.bars, 0),
     signals,
     combos,
-    comboMap
+    comboMap,
+    sigSession,
+    sigPeriod,
+    sigLocal,
+    sigTimeoutBar,
+    sigTimeoutNet,
+    sigStopHit,
+    sigTargetHit,
+    _openUntilScratch: new Int32Array(sessionList.length)
   };
 
   if (datasetCache.size >= 4) {
@@ -520,6 +572,148 @@ function evalSigIds(dataset, sigIds, si, ti, opts = {}) {
   } = opts;
 
   const { signals, sessions, sessionList } = dataset;
+  const splitIdx = Math.max(1, Math.ceil(sessionList.length * 0.7));
+  const useCustom = si < 0 || ti < 0;
+  const fixedStop = useCustom ? customStop : STOP_GRID[si];
+  const fixedTarget = useCustom ? customTarget : TARGET_GRID[ti];
+  const useBe = Number(bePct) > 0;
+
+  if (!collectTrades && !perSignalPlan && !useBe && !reverseOnStop && !useCustom && dataset.sigSession) {
+    const hasSessFilter = Boolean(sessionFilter && sessionFilter !== 'ALL');
+    let targetSessIdx = -1;
+    if (hasSessFilter) {
+      targetSessIdx = sessionList.findIndex(x => x.date === sessionFilter);
+      if (targetSessIdx < 0) {
+        return {
+          stop: fixedStop, target: fixedTarget, si, ti,
+          trades: 0, tp: 0, sl: 0, be: 0, timeout: 0,
+          wr: 0, pf: 0, netPts: 0, maxDd: 0, avgTrade: 0, perDay: 0, trainNet: 0, valNet: 0
+        };
+      }
+    }
+    const sigSession = dataset.sigSession;
+    const sigPeriod = dataset.sigPeriod;
+    const sigLocal = dataset.sigLocal;
+    const sigTimeoutBar = dataset.sigTimeoutBar;
+    const sigTimeoutNet = dataset.sigTimeoutNet;
+    const sigStopHit = dataset.sigStopHit;
+    const sigTargetHit = dataset.sigTargetHit;
+    const openUntil = dataset._openUntilScratch;
+    openUntil.fill(-1);
+
+    const S = STOP_GRID.length;
+    const T = TARGET_GRID.length;
+    const stopNet = -fixedStop - FEE_PTS;
+    const targetNet = fixedTarget - FEE_PTS;
+    const usePeriod = period >= 0;
+
+    let trades = 0, tp = 0, sl = 0, timeout = 0;
+    let grossWin = 0, grossLoss = 0, netPts = 0;
+    let equity = 0, peak = 0, maxDd = 0;
+    let trainNet = 0, valNet = 0;
+
+    if (!usePeriod && !hasSessFilter) {
+      for (let idx = 0, len = sigIds.length; idx < len; idx++) {
+        const sIdx = sigIds[idx];
+        const sessIdx = sigSession[sIdx];
+        const loc = sigLocal[sIdx];
+        if (loc <= openUntil[sessIdx]) continue;
+
+        const sh = sigStopHit[sIdx * S + si];
+        const th = sigTargetHit[sIdx * T + ti];
+        let exitBar, net;
+        if (sh >= 0 && (th < 0 || sh <= th)) {
+          sl++;
+          exitBar = sh;
+          net = stopNet;
+          grossLoss -= stopNet;
+        } else if (th >= 0) {
+          tp++;
+          exitBar = th;
+          net = targetNet;
+          grossWin += targetNet;
+        } else {
+          timeout++;
+          exitBar = sigTimeoutBar[sIdx];
+          net = sigTimeoutNet[sIdx];
+          if (net > 0) grossWin += net;
+          else grossLoss -= net;
+        }
+        openUntil[sessIdx] = exitBar;
+        trades++;
+        netPts += net;
+        equity += net;
+        if (equity > peak) peak = equity;
+        const dd = peak - equity;
+        if (dd > maxDd) maxDd = dd;
+        if (sessIdx < splitIdx) trainNet += net;
+        else valNet += net;
+      }
+    } else {
+      for (let idx = 0, len = sigIds.length; idx < len; idx++) {
+        const sIdx = sigIds[idx];
+        if (usePeriod && sigPeriod[sIdx] !== period) continue;
+        const sessIdx = sigSession[sIdx];
+        if (hasSessFilter && sessIdx !== targetSessIdx) continue;
+        const loc = sigLocal[sIdx];
+        if (loc <= openUntil[sessIdx]) continue;
+
+        const sh = sigStopHit[sIdx * S + si];
+        const th = sigTargetHit[sIdx * T + ti];
+        let exitBar, net;
+        if (sh >= 0 && (th < 0 || sh <= th)) {
+          sl++;
+          exitBar = sh;
+          net = stopNet;
+          grossLoss -= stopNet;
+        } else if (th >= 0) {
+          tp++;
+          exitBar = th;
+          net = targetNet;
+          grossWin += targetNet;
+        } else {
+          timeout++;
+          exitBar = sigTimeoutBar[sIdx];
+          net = sigTimeoutNet[sIdx];
+          if (net > 0) grossWin += net;
+          else grossLoss -= net;
+        }
+        openUntil[sessIdx] = exitBar;
+        trades++;
+        netPts += net;
+        equity += net;
+        if (equity > peak) peak = equity;
+        const dd = peak - equity;
+        if (dd > maxDd) maxDd = dd;
+        if (sessIdx < splitIdx) trainNet += net;
+        else valNet += net;
+      }
+    }
+
+    const pf = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 99 : 0);
+    const wr = trades > 0 ? (tp / trades) * 100 : 0;
+    const activeDays = hasSessFilter ? 1 : Math.max(1, sessionList.length);
+    return {
+      stop: fixedStop,
+      target: fixedTarget,
+      si,
+      ti,
+      trades,
+      tp,
+      sl,
+      be: 0,
+      timeout,
+      wr: Number(wr.toFixed(1)),
+      pf: Number(pf.toFixed(2)),
+      netPts: Number(netPts.toFixed(2)),
+      maxDd: Number(maxDd.toFixed(2)),
+      avgTrade: trades > 0 ? Number((netPts / trades).toFixed(2)) : 0,
+      perDay: Number((trades / activeDays).toFixed(1)),
+      trainNet: Number(trainNet.toFixed(2)),
+      valNet: Number(valNet.toFixed(2))
+    };
+  }
+
   const maxMs = horizonMs(dataset.horizon);
   const openUntilBySession = new Int32Array(sessionList.length).fill(-1);
 
@@ -532,12 +726,6 @@ function evalSigIds(dataset, sigIds, si, ti, opts = {}) {
   const drawdownCurve = collectTrades ? [0] : null;
   const tradesList = collectTrades ? [] : null;
   const dailyMap = collectTrades ? new Map() : null;
-  const splitIdx = Math.max(1, Math.ceil(sessionList.length * 0.7));
-
-  const useCustom = si < 0 || ti < 0;
-  const fixedStop = useCustom ? customStop : STOP_GRID[si];
-  const fixedTarget = useCustom ? customTarget : TARGET_GRID[ti];
-  const useBe = Number(bePct) > 0;
 
   const simExact = (frames, startBar, entryTime, entryPrice, side, stopPts, targetPts) => {
     const n = frames.length;
@@ -958,7 +1146,9 @@ const ATOM_EXPLANATIONS = {
   'Low Volume (<=60)': 'حجم تداول منخفض على الشمعة (60 عقد أو أقل — سيولة خفيفة).',
   'EMA20 aligned': 'السعر فوق متوسط EMA20 للشراء أو تحته للبيع.',
   'HUD Prob 60%+': 'احتمالية الـ HUD للاتجاه المختار 60% فأعلى.',
-  'CVD Freight Train': 'اندفاع CVD قوي متواصل (CVD Freight Train Surge).'
+  'CVD Freight Train': 'اندفاع CVD قوي متواصل (CVD Freight Train Surge).',
+  'IND:All Signals': 'أي إشارة دخول جديدة صادرة من مكتبة المؤشرات الكمية والهيكلية (FVG, OB, Sweep, VWAP, IB, ORB, Squeeze, SuperTrend, RSI, MACD).',
+  ...indicatorsEngine.IND_ATOM_EXPLANATIONS
 };
 
 function describeAtom(atom) {
@@ -1260,7 +1450,9 @@ function getLabCatalog() {
       '50% Retest', 'Stop Run', 'BOS/CHoCH', 'BOS', 'CHoCH', 'SWEEP',
       'Deep Effort', 'EXHAUST', 'A+ EXHAUST', 'Score 8+',
       'CVD Div', 'CVD Abs', 'CVD Sweep', 'Heavy Absorption',
-      'Delta Flip Trap', 'Strip 5+ Consensus'
+      'Delta Flip Trap', 'Strip 5+ Consensus',
+      'IND:All Signals',
+      ...indicatorsEngine.IND_TRIGGER_ATOMS
     ],
     contexts: [
       'Agreeing delta', 'Opposing delta', 'Close agrees', 'Close opposes',
@@ -1274,11 +1466,13 @@ function getLabCatalog() {
       'Heavy absorption same bar', 'Heavy absorption prev bar',
       'STOP same bar', 'STOP prev bar', 'Lightning agrees', 'Lightning prev agrees',
       'High Volume (200+)', 'Low Volume (<=60)', 'EMA20 aligned',
-      'HUD Prob 60%+', 'CVD points 3+', 'CVD Freight Train', 'WALL', 'ZONE+CVD'
+      'HUD Prob 60%+', 'CVD points 3+', 'CVD Freight Train', 'WALL', 'ZONE+CVD',
+      ...indicatorsEngine.IND_CONTEXT_ATOMS
     ],
     zones: [
       'Zone Absorption', 'Zone Imbalance', 'Zone Hvn', 'Zone Vwap',
-      'Zone AnchoredVwap', 'Zone VwapBand', 'Zone ProfilePoc', 'Zone ProfileVal', 'Zone DeltaProfile'
+      'Zone AnchoredVwap', 'Zone VwapBand', 'Zone ProfilePoc', 'Zone ProfileVal', 'Zone DeltaProfile',
+      ...indicatorsEngine.IND_ZONE_ATOMS
     ],
     explanations: ATOM_EXPLANATIONS,
     stops: STOP_GRID,
@@ -1457,24 +1651,86 @@ function runCustomComboTest(sessions, opts = {}) {
   };
 }
 
+const recommendCache = new Map();
+
+function evalBestComboCellFast(dataset, sigIds, minTrades) {
+  const sigSession = dataset.sigSession;
+  const sigLocal = dataset.sigLocal;
+  const sigTimeoutBar = dataset.sigTimeoutBar;
+  const sigTimeoutNet = dataset.sigTimeoutNet;
+  const sigStopHit = dataset.sigStopHit;
+  const sigTargetHit = dataset.sigTargetHit;
+  const openUntil = dataset._openUntilScratch;
+  const splitIdx = Math.max(1, Math.ceil(dataset.sessionList.length * 0.7));
+  const S = STOP_GRID.length;
+  const T = TARGET_GRID.length;
+  const sigLen = sigIds.length;
+
+  let bestSi = -1, bestTi = -1;
+  let bestPf = -1, bestNet = -Infinity;
+
+  for (let si = 0; si < S; si++) {
+    const stopNet = -STOP_GRID[si] - FEE_PTS;
+    for (let ti = 0; ti < T; ti++) {
+      const targetNet = TARGET_GRID[ti] - FEE_PTS;
+      openUntil.fill(-1);
+      let trades = 0, grossWin = 0, grossLoss = 0, netPts = 0;
+      for (let idx = 0; idx < sigLen; idx++) {
+        const sIdx = sigIds[idx];
+        const sessIdx = sigSession[sIdx];
+        const loc = sigLocal[sIdx];
+        if (loc <= openUntil[sessIdx]) continue;
+
+        const sh = sigStopHit[sIdx * S + si];
+        const th = sigTargetHit[sIdx * T + ti];
+        let exitBar, net;
+        if (sh >= 0 && (th < 0 || sh <= th)) {
+          exitBar = sh;
+          net = stopNet;
+          grossLoss -= stopNet;
+        } else if (th >= 0) {
+          exitBar = th;
+          net = targetNet;
+          grossWin += targetNet;
+        } else {
+          exitBar = sigTimeoutBar[sIdx];
+          net = sigTimeoutNet[sIdx];
+          if (net > 0) grossWin += net;
+          else grossLoss -= net;
+        }
+        openUntil[sessIdx] = exitBar;
+        trades++;
+        netPts += net;
+      }
+      if (trades < minTrades) continue;
+      const rawPf = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 99 : 0);
+      const pf = Math.round(rawPf * 100) / 100;
+      const roundedNet = Math.round(netPts * 100) / 100;
+      if (pf > bestPf || (pf === bestPf && roundedNet > bestNet)) {
+        bestPf = pf;
+        bestNet = roundedNet;
+        bestSi = si;
+        bestTi = ti;
+      }
+    }
+  }
+  if (bestSi < 0 || bestPf < 1.15) return null;
+  return evalSigIds(dataset, sigIds, bestSi, bestTi, {});
+}
+
 function runComboDiscovery(sessions, opts = {}) {
   const { mode = 'random', horizon = '15m', minTrades = 15 } = opts;
   const dataset = prepareDataset(sessions, horizon);
   const cat = getLabCatalog();
 
   if (mode === 'recommend') {
+    const recKey = `${buildDatasetFingerprint(sessions, horizon)}|${minTrades}`;
+    if (recommendCache.has(recKey)) return recommendCache.get(recKey);
     const recs = [];
     for (let i = 0; i < dataset.combos.length; i++) {
       const c = dataset.combos[i];
       if (c.name === 'All accepted' || c.signalCount < minTrades) continue;
-      let best = null;
-      for (let si = 0; si < STOP_GRID.length; si++) {
-        for (let ti = 0; ti < TARGET_GRID.length; ti++) {
-          const r = evalSigIds(dataset, c.sigIds, si, ti, {});
-          if (r.trades < minTrades) continue;
-          if (!best || r.pf > best.pf || (r.pf === best.pf && r.netPts > best.netPts)) best = r;
-        }
-      }
+      const best = evalBestComboCellFast(dataset, c.sigIds, minTrades);
       if (best && best.pf >= 1.15) {
         const tag = (best.trainNet > 0 && best.valNet > 0) ? 'Train+Val Consistent'
           : (best.pf >= 1.5 ? 'High PF' : 'High Net');
@@ -1490,7 +1746,10 @@ function runComboDiscovery(sessions, opts = {}) {
       }
     }
     recs.sort((a, b) => (b.pf - a.pf) || (b.netPts - a.netPts));
-    return { mode, items: recs.slice(0, 14) };
+    const out = { mode, items: recs.slice(0, 14) };
+    if (recommendCache.size >= 8) recommendCache.delete(recommendCache.keys().next().value);
+    recommendCache.set(recKey, out);
+    return out;
   }
 
   // Random generator: test up to 35 random combinations and return top 12 valid ones
@@ -1582,6 +1841,19 @@ function inspectChartBar(sessions, opts = {}) {
     for (const z of tagsTmp) {
       if (zoneSet.has(z)) activeZones.add(z);
       else if (ctxSet.has(z)) activeContexts.add(z);
+    }
+    const barPos = frames.indexOf(frame);
+    if (barPos >= 0) {
+      const priorSummary = sessIdx > 0 ? indicatorsEngine.summarizePriorSession(dataset.sessions[sessIdx - 1]) : null;
+      const indSigRes = indicatorsEngine.computeCanonicalSignalsForSession(frames, { priorSession: priorSummary });
+      const indBar = indSigRes.barData[barPos];
+      if (indBar) {
+        for (const t of [...indBar.bullTriggers, ...indBar.bearTriggers]) activeTriggers.add(t);
+        for (const c of [...indBar.allTags, ...indBar.bullTags, ...indBar.bearTags]) {
+          if (zoneSet.has(c)) activeZones.add(c);
+          else activeContexts.add(c);
+        }
+      }
     }
   }
 

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "brain-mcp": {
+      "type": "local",
+      "command": ["node", "mcp/index.cjs"],
+      "enabled": true,
+      "environment": {
+        "BRAIN_BASE_URL": "http://127.0.0.1:3000",
+        "BRAIN_MCP_TRANSPORT": "stdio",
+        "BRAIN_MCP_MAX_RESPONSE_CHARS": "24000",
+        "BRAIN_MCP_MAX_CONCURRENT_JOBS": "2"
+      }
+    },
+    "brain-mcp-http": {
+      "type": "remote",
+      "url": "http://127.0.0.1:4195/mcp",
+      "enabled": false,
+      "headers": {
+        "Authorization": "Bearer ${BRAIN_MCP_AUTH_TOKEN}"
+      }
+    }
+  }
+}

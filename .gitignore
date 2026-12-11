@@ -22,3 +22,4 @@ scratch_*/
 *.dll
 data_*
 BrainStudioApp/
+.brain-research/

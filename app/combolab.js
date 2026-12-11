@@ -124,7 +124,8 @@ class BrainCombinationLab {
     if (tWrap) {
       tWrap.innerHTML = (this.catalog.triggers || []).map(t => {
         const on = this.selectedTriggers.has(t);
-        return `<button type="button" class="cl-chip ${on ? 'trig' : ''}" data-trig="${this._esc(t)}" title="${this._esc(exp[t] || t)}">${this._esc(t)}</button>`;
+        const indCls = t.startsWith('IND:') ? 'ind-atom' : '';
+        return `<button type="button" class="cl-chip ${indCls} ${on ? 'trig' : ''}" data-trig="${this._esc(t)}" title="${this._esc(exp[t] || t)}">${this._esc(t)}</button>`;
       }).join('');
       tWrap.querySelectorAll('button[data-trig]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -149,7 +150,8 @@ class BrainCombinationLab {
     if (iWrap) {
       iWrap.innerHTML = allConds.map(c => {
         const on = this.include.has(c);
-        return `<button type="button" class="cl-chip ${on ? 'inc' : ''}" data-inc="${this._esc(c)}" title="${this._esc(exp[c] || c)}">+ ${this._esc(c)}</button>`;
+        const indCls = c.startsWith('IND:') ? 'ind-atom' : '';
+        return `<button type="button" class="cl-chip ${indCls} ${on ? 'inc' : ''}" data-inc="${this._esc(c)}" title="${this._esc(exp[c] || c)}">+ ${this._esc(c)}</button>`;
       }).join('');
       iWrap.querySelectorAll('button[data-inc]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -165,7 +167,8 @@ class BrainCombinationLab {
     if (eWrap) {
       eWrap.innerHTML = allConds.map(c => {
         const on = this.exclude.has(c);
-        return `<button type="button" class="cl-chip ${on ? 'exc' : ''}" data-exc="${this._esc(c)}" title="${this._esc(exp[c] || c)}">− ${this._esc(c)}</button>`;
+        const indCls = c.startsWith('IND:') ? 'ind-atom' : '';
+        return `<button type="button" class="cl-chip ${indCls} ${on ? 'exc' : ''}" data-exc="${this._esc(c)}" title="${this._esc(exp[c] || c)}">− ${this._esc(c)}</button>`;
       }).join('');
       eWrap.querySelectorAll('button[data-exc]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -524,8 +527,16 @@ class BrainCombinationLab {
     };
   }
 
-  saveCurrentCombo() {
-    const name = prompt('Save custom combination name:', this.result?.combo?.name || 'My Custom Combo');
+  async saveCurrentCombo() {
+    const defName = this.result?.combo?.name || 'My Custom Combo';
+    const name = typeof window.openInputDialog === 'function'
+      ? await window.openInputDialog({
+          title: 'Save Custom Combination',
+          subtitle: 'Store this setup for quick access and Chart Signal plotting',
+          defaultValue: defName,
+          confirmLabel: 'Save Combo'
+        })
+      : defName;
     if (!name) return;
     this.saved.unshift({
       name,

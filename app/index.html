@@ -34,6 +34,7 @@
         <button class="nt-tab active" data-tab="chart" role="tab">Chart</button>
         <button class="nt-tab" data-tab="signallab" role="tab">Signal Lab</button>
         <button class="nt-tab" data-tab="combolab" role="tab">Combo Lab</button>
+        <button class="nt-tab" data-tab="research" role="tab">AI Research</button>
         <button class="nt-tab" data-tab="trades" role="tab">Ledger</button>
         <button class="nt-tab" data-tab="importer" role="tab">Import</button>
       </nav>
@@ -72,6 +73,15 @@
       <div class="chart-subbar-left">
         <div class="tb-group backtest-only">
           <select id="selSession" class="nt-select compact session-sel" title="Active Session Date"></select>
+        </div>
+
+        <!-- Chart Bar Timeframe (Cairo Timezone) -->
+        <div class="tb-group tf-seg-group" id="chartTfGroup" title="Chart Bar Timeframe (Africa/Cairo)">
+          <button type="button" class="nt-btn seg compact active" data-chart-tf="40R" title="Native 40-Range Volumetric Bars">40R</button>
+          <button type="button" class="nt-btn seg compact" data-chart-tf="1m" title="1-Minute Bars (Africa/Cairo)">1m</button>
+          <button type="button" class="nt-btn seg compact" data-chart-tf="5m" title="5-Minute Bars (Africa/Cairo)">5m</button>
+          <button type="button" class="nt-btn seg compact" data-chart-tf="15m" title="15-Minute Bars (Africa/Cairo)">15m</button>
+          <button type="button" class="nt-btn seg compact" data-chart-tf="30m" title="30-Minute Bars (Africa/Cairo)">30m</button>
         </div>
 
         <!-- Footprint & Chart Display Mode Dropdown -->
@@ -229,6 +239,85 @@
             </div>
           </div>
         </div>
+
+        <!-- Multi-Timeframe Concurrent Volume & Delta Profiles Dropdown -->
+        <div class="dropdown-wrap">
+          <button type="button" class="nt-btn compact" id="btnProfilesMenu" title="Configure concurrent multi-timeframe Volume &amp; Delta profiles, POC/VA/vPOC levels, and BRAIN scoring">
+            <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M2.5 2.5V13.5M4 4H10.5M4 6.5H13.5M4 9H8.5M4 11.5H11.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            <span>Profiles</span>
+            <span class="layers-count mono" id="mtfActiveCount">5</span>
+            <svg class="ic-caret" viewBox="0 0 10 10" fill="none"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+          <div class="dropdown-menu profiles-menu hidden" id="profilesMenu">
+            <div class="menu-sec-lbl">Concurrent Timeframes</div>
+            <div class="mtf-tf-grid" id="mtfTfGrid">
+              <button type="button" class="mtf-tf-btn" data-mtf-tf="15m"><span class="mtf-tf-swatch" style="background:#38bdf8"></span><span class="mono">15m</span><span class="mtf-tf-tag">Inline</span></button>
+              <button type="button" class="mtf-tf-btn active" data-mtf-tf="30m"><span class="mtf-tf-swatch" style="background:#2dd4bf"></span><span class="mono">30m</span><span class="mtf-tf-tag">Inline</span></button>
+              <button type="button" class="mtf-tf-btn active" data-mtf-tf="1h"><span class="mtf-tf-swatch" style="background:#818cf8"></span><span class="mono">1h</span><span class="mtf-tf-tag">Inline</span></button>
+              <button type="button" class="mtf-tf-btn" data-mtf-tf="4h"><span class="mtf-tf-swatch" style="background:#f59e0b"></span><span class="mono">4h</span><span class="mtf-tf-tag">Inline</span></button>
+              <button type="button" class="mtf-tf-btn active" data-mtf-tf="ETH" title="ETH Overnight (01:00–16:30 Cairo / 18:00–09:30 NY)"><span class="mtf-tf-swatch" style="background:#60a5fa"></span><span class="mono">ETH</span><span class="mtf-tf-tag">01-16:30 EET</span></button>
+              <button type="button" class="mtf-tf-btn active" data-mtf-tf="RTH" title="RTH Regular Session (16:30–00:00 Cairo / 09:30–17:00 NY)"><span class="mtf-tf-swatch" style="background:#ffd166"></span><span class="mono">RTH</span><span class="mtf-tf-tag">16:30-00 EET</span></button>
+              <button type="button" class="mtf-tf-btn mtf-tf-wide active" data-mtf-tf="SESSION"><span class="mtf-tf-swatch" style="background:#ffd166"></span><span class="mono">SESSION</span><span class="mtf-tf-tag">Right-Rail Composite</span></button>
+            </div>
+
+            <div class="menu-sec-lbl">Session Profile Mode</div>
+            <div class="hm-seg-row" id="mtfSessionModeRow">
+              <button type="button" class="hm-seg-btn active" data-mtf-split="eth_rth" title="Show ETH &amp; RTH blocks inline plus Session composite on right rail">ETH / RTH Split</button>
+              <button type="button" class="hm-seg-btn" data-mtf-split="full" title="Full Session composite on right rail only">Full Session</button>
+            </div>
+
+            <div class="menu-sec-lbl">Display Layers &amp; Key Levels</div>
+            <div class="mtf-toggle-row">
+              <label class="hm-toggle-pill"><input type="checkbox" id="chkMtfVol" checked><span>Volume</span></label>
+              <label class="hm-toggle-pill"><input type="checkbox" id="chkMtfDelta" checked><span>Delta</span></label>
+              <label class="hm-toggle-pill"><input type="checkbox" id="chkMtfPoc" checked><span>POC</span></label>
+              <label class="hm-toggle-pill"><input type="checkbox" id="chkMtfVa" checked><span>VAH / VAL</span></label>
+              <label class="hm-toggle-pill mtf-span-2"><input type="checkbox" id="chkMtfVpoc" checked><span>Virgin POC Extensions (vPOC)</span></label>
+            </div>
+
+            <div class="hm-sliders">
+              <div class="hm-slider-item">
+                <div class="style-slider-hdr">
+                  <label for="rngMtfOpacity">Profile Opacity</label>
+                  <span class="mono" id="mtfOpacityVal">78%</span>
+                </div>
+                <input type="range" id="rngMtfOpacity" class="style-range-input" min="20" max="100" step="2" value="78">
+              </div>
+              <div class="hm-slider-item">
+                <div class="style-slider-hdr">
+                  <label for="rngMtfWidth">Inline Histogram Width</label>
+                  <span class="mono" id="mtfWidthVal">38%</span>
+                </div>
+                <input type="range" id="rngMtfWidth" class="style-range-input" min="15" max="50" step="1" value="38">
+              </div>
+            </div>
+
+            <div class="menu-sec-lbl">Price Tick Grouping</div>
+            <div class="hm-chip-row" id="mtfTickGroupRow">
+              <button type="button" class="hm-chip-btn active" data-mtf-ticks="0">Auto</button>
+              <button type="button" class="hm-chip-btn" data-mtf-ticks="1">0.25</button>
+              <button type="button" class="hm-chip-btn" data-mtf-ticks="2">0.50</button>
+              <button type="button" class="hm-chip-btn" data-mtf-ticks="4">1.00</button>
+            </div>
+
+            <div class="menu-sec-lbl">BRAIN Engine Integration</div>
+            <label class="hm-toggle-pill" title="Feeds active &amp; prior multi-timeframe POC/VAH/VAL and Virgin POCs into OrderFlowContextBrain signal scoring">
+              <input type="checkbox" id="chkMtfBrainScoring" checked>
+              <span>Include MTF Levels in BRAIN Scoring</span>
+            </label>
+            <div class="mtf-synth-note hidden" id="mtfSynthNote">
+              <span>Client preview (cached session).</span>
+              <button type="button" class="nt-btn compact" id="btnMtfRecalc">Recalculate</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quantitative & Order-Flow Indicators Picker Modal Trigger -->
+        <button type="button" class="nt-btn compact" id="btnIndicators" title="Add &amp; configure Structure/ICT, Trend/Bands, Session Levels, and Oscillator indicators (Alt+I)">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M2 12L5.5 7.5L9 10L14 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 13.5H14" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.5"/></svg>
+          <span>Indicators</span>
+          <span class="layers-count mono" id="indActiveBadge">0</span>
+        </button>
 
         <!-- Live-Only Quick Controls -->
         <div class="tb-group live-only">
@@ -404,6 +493,11 @@
           <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M2.5 6V2.5H6M10 2.5H13.5V6M13.5 10V13.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
 
+        <!-- Signal, Tape Legend & Keyboard Shortcuts (?) -->
+        <button type="button" class="nt-btn icon-only" id="btnLegendGuide" title="Signal, Speed of Tape Legend &amp; Keyboard Shortcuts (?)">
+          <svg class="ic" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3"/><path d="M6.2 6.2C6.2 5.2 7 4.6 8 4.6C9 4.6 9.8 5.2 9.8 6.1C9.8 6.9 9.2 7.4 8.5 7.7C8.1 7.9 8 8.2 8 8.8V9.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.3" r="0.85" fill="currentColor"/></svg>
+        </button>
+
         <!-- Save Workspace Default -->
         <button type="button" class="nt-btn icon-only" id="btnSaveWorkspace" title="Save current theme, layers &amp; settings as default">
           <svg class="ic" viewBox="0 0 16 16" fill="none"><path d="M3.5 2.5H12.5V14L8 11.2L3.5 14V2.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
@@ -532,6 +626,12 @@
 
               <!-- Right-Click Canvas Context Menu -->
               <div class="chart-ctx-menu hidden" id="chartContextMenu" role="menu"></div>
+
+              <!-- Interactive Anchored VWAP Bar-Selection Banner -->
+              <div id="avwapAnchorBanner" class="avwap-banner hidden" role="status">
+                <span>Click any candle on the chart to anchor VWAP</span>
+                <button type="button" class="nt-btn compact" id="btnCancelAvwapAnchor">Esc · Cancel</button>
+              </div>
 
               <!-- Recalculating Overlay -->
               <div class="recalc-overlay hidden" id="recalcOverlay">
@@ -1107,6 +1207,640 @@
             </div>
           </div>
         </section>
+
+        <!-- TAB 5: AI RESEARCH WORKSPACE -->
+        <section class="tab-panel" id="tab-research">
+          <div class="res-shell">
+            <!-- Left Rail: Modes, Conversations, Context Budget -->
+            <aside class="res-rail">
+              <div class="res-rail-top">
+                <button type="button" class="nt-btn primary res-new-btn" id="btnResNewChat">+ New Research</button>
+              </div>
+
+              <div class="res-rail-section">
+                <div class="res-sec-label">Research Mode</div>
+                <div class="res-mode-list" id="resModeList">
+                  <button type="button" class="res-mode-btn active" data-mode="orderflow">Order-Flow Analysis</button>
+                  <button type="button" class="res-mode-btn" data-mode="patterns">Historical Patterns</button>
+                  <button type="button" class="res-mode-btn" data-mode="combinations">Signal Combinations</button>
+                  <button type="button" class="res-mode-btn" data-mode="backtest">Strategy Backtesting</button>
+                  <button type="button" class="res-mode-btn" data-mode="optimize">Strategy Optimization</button>
+                  <button type="button" class="res-mode-btn" data-mode="report">Research Report</button>
+                  <button type="button" class="res-mode-btn" data-mode="compare">Compare Experiments</button>
+                  <div class="res-mode-sep" aria-hidden="true"></div>
+                  <button type="button" class="res-mode-btn" data-mode="dev_assist" title="Interactive coding &amp; NinjaTrader C# assistance (eligible for Codex / Antigravity subscriptions)">Coding &amp; Engine Assist</button>
+                </div>
+              </div>
+
+              <div class="res-rail-section res-conv-section">
+                <div class="res-sec-label">
+                  <span>Conversations</span>
+                  <span class="mono muted" id="resConvCount">0</span>
+                </div>
+                <div class="res-conv-list" id="resConvList">
+                  <div class="muted small res-empty-hint">No sessions yet</div>
+                </div>
+              </div>
+
+              <div class="res-rail-footer">
+                <div class="res-budget-row">
+                  <span class="muted small">Context Budget</span>
+                  <span class="mono small" id="resBudgetText">0 / 32K</span>
+                </div>
+                <div class="res-budget-bar">
+                  <div class="res-budget-fill" id="resBudgetFill" style="width:0%"></div>
+                </div>
+                <button type="button" class="res-skills-line res-skills-link muted small" id="resSkillsLine" title="Open Skills Manager">Skills: loading...</button>
+              </div>
+            </aside>
+
+            <!-- Center Pane: Streaming Chat, Tool Timeline, Inline Results & Composer -->
+            <div class="res-main">
+              <div class="res-main-hdr">
+                <div class="res-hdr-left">
+                  <h2 class="res-hdr-title" id="resActiveTitle">AI Quantitative Research</h2>
+                  <div class="res-hdr-meta muted small mono" id="resHdrMeta">Connecting to brain-mcp...</div>
+                </div>
+                <div class="res-hdr-actions">
+                  <select id="resQuickRoutingMode" class="nt-select compact" title="Intelligent Model Routing Policy">
+                    <option value="free_first">Route: Free &amp; Local First</option>
+                    <option value="subscription_first">Route: Subscription First</option>
+                    <option value="quality_first">Route: Quality First</option>
+                    <option value="speed_first">Route: Speed First</option>
+                    <option value="cost_optimized">Route: Cost Optimized</option>
+                    <option value="manual">Route: Manual Selection</option>
+                  </select>
+                  <select id="resQuickProvider" class="nt-select compact" title="Active / Manual AI Provider"></select>
+                  <button type="button" class="nt-btn compact" id="btnResClearHighlights" title="Clear AI highlights from Chart">Clear Marks</button>
+                  <button type="button" class="nt-btn compact" id="btnResOpenProviders" title="Configure Model Router, Providers &amp; Runtimes">Router</button>
+                </div>
+              </div>
+
+              <!-- Optional Auth Banner (shown only if server requires BRAIN_RESEARCH_AUTH_TOKEN) -->
+              <div class="res-auth-bar hidden" id="resAuthBar">
+                <span class="small">Backend requires a Research Access Token (held in memory only):</span>
+                <input type="password" id="resAuthTokenInput" class="nt-input compact mono" placeholder="Paste BRAIN_RESEARCH_AUTH_TOKEN" autocomplete="off">
+                <button type="button" class="nt-btn primary compact" id="btnResUnlock">Unlock</button>
+              </div>
+
+              <!-- Resumable Checkpoint Notice (shown when interrupted runs exist) -->
+              <div class="res-cp-bar hidden" id="resCpBar">
+                <span class="small mono" id="resCpSummary">Paused run available</span>
+                <div class="res-inline-btns">
+                  <button type="button" class="nt-btn primary compact" id="btnResResumeLatest">Resume Run</button>
+                  <button type="button" class="nt-btn compact" id="btnResDismissLatestCp">Dismiss</button>
+                </div>
+              </div>
+
+              <!-- Live Async Job Progress Banner -->
+              <div class="res-job-bar hidden" id="resJobBar">
+                <div class="res-job-info">
+                  <span class="res-job-title mono" id="resJobTitle">Running research job...</span>
+                  <span class="muted small" id="resJobMsg">Polling brain-mcp</span>
+                </div>
+                <div class="res-job-track">
+                  <div class="res-job-fill" id="resJobFill" style="width:12%"></div>
+                </div>
+                <button type="button" class="nt-btn compact res-cancel-btn" id="btnResCancelJob">Cancel</button>
+              </div>
+
+              <!-- Streaming Messages Viewport -->
+              <div class="res-chat-scroll" id="resChatScroll">
+                <div class="res-welcome" id="resWelcome">
+                  <div class="res-welcome-eyebrow mono">BRAIN QUANTITATIVE AGENT · 17 MCP TOOLS · MULTI-RUNTIME ROUTER</div>
+                  <h3>Grounded NQ Order-Flow &amp; Strategy Research</h3>
+                  <p class="muted">Every metric, backtest, combination ranking, and bar inspection is computed live by the BRAIN engine over local MCP — zero fabricated numbers. Local models, free tiers, API providers, and authorized coding runtimes are isolated cleanly by workload.</p>
+                  <div class="res-quick-prompts" id="resQuickPrompts"></div>
+                </div>
+                <div class="res-messages" id="resMessages"></div>
+              </div>
+
+              <!-- Composer -->
+              <div class="res-composer">
+                <div class="res-composer-top">
+                  <label class="muted small res-ctx-toggle">
+                    <input type="checkbox" id="chkResAttachChart" checked>
+                    <span>Attach active chart session (<span class="mono" id="resAttachedDate">none</span>)</span>
+                  </label>
+                  <div class="res-composer-skill-bar">
+                    <select id="resComposerSkillMode" class="nt-select compact" title="Skill injection mode">
+                      <option value="auto">Skills: Auto</option>
+                      <option value="manual">Skills: Manual Pin</option>
+                    </select>
+                    <button type="button" class="nt-btn compact" id="btnResManageSkills" title="Open Skills Manager &amp; Preview">Manage (<span class="mono" id="resComposerSkillCount">0</span>)</button>
+                  </div>
+                  <span class="muted small mono" id="resModeHint">Mode: Order-Flow Analysis · Workload: quant_research</span>
+                </div>
+                <div class="res-manual-skills hidden" id="resComposerManualWrap">
+                  <div class="res-manual-skills-hdr small muted">
+                    <span>Pinned skills for this turn:</span>
+                    <button type="button" class="nt-btn compact" id="btnResClearPinnedSkills">Clear</button>
+                  </div>
+                  <div class="res-manual-skills-grid" id="resComposerManualGrid"></div>
+                </div>
+                <div class="res-composer-row">
+                  <textarea id="resInput" class="nt-input res-textarea" rows="2" placeholder="Ask to analyze order flow, test a custom strategy, discover signal combinations, optimize SL/TP, generate a report, or switch to Coding &amp; Engine Assist..."></textarea>
+                  <div class="res-composer-btns">
+                    <button type="button" class="nt-btn primary" id="btnResSend">Send</button>
+                    <button type="button" class="nt-btn res-cancel-btn hidden" id="btnResStop">Stop</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Inspector Drawer: Results, Memory & Hypotheses, Reports, Skills, Router/Providers, Runtimes -->
+            <aside class="res-inspector">
+              <div class="res-insp-tabs res-insp-tabs-6" role="tablist">
+                <button type="button" class="res-insp-tab active" data-insp="results">Results</button>
+                <button type="button" class="res-insp-tab" data-insp="memory">Memory</button>
+                <button type="button" class="res-insp-tab" data-insp="reports">Reports</button>
+                <button type="button" class="res-insp-tab" data-insp="skills" id="btnResTabSkills">Skills</button>
+                <button type="button" class="res-insp-tab" data-insp="providers">Router</button>
+                <button type="button" class="res-insp-tab" data-insp="runtimes">Runtimes</button>
+              </div>
+
+              <!-- Sub-tab 1: Results & Chart Highlights -->
+              <div class="res-insp-pane active" id="resPane-results">
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Chart Highlights (<span class="mono" id="resHlCount">0</span>)</span>
+                    <button type="button" class="nt-btn compact" id="btnResHighlightAll">Highlight All</button>
+                  </div>
+                  <div class="res-hl-list" id="resHlList">
+                    <div class="muted small">Inspect bars or run order-flow analysis to populate clickable chart markers.</div>
+                  </div>
+                </div>
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Structured Results (<span class="mono" id="resArtCount">0</span>)</span>
+                  </div>
+                  <div class="res-art-list" id="resArtList">
+                    <div class="muted small">Backtest cards and signal combination comparisons appear here automatically.</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sub-tab 2: Experiment Memory & Hypothesis Tracker -->
+              <div class="res-insp-pane" id="resPane-memory">
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Hypotheses</span>
+                    <button type="button" class="nt-btn compact" id="btnResToggleHypForm">+ Add</button>
+                  </div>
+                  <form class="res-hyp-form hidden" id="resHypForm">
+                    <input type="text" id="resHypTitle" class="nt-input compact" placeholder="Hypothesis title (e.g. Absorption + CVD Bull★ in Balance)" required maxlength="140">
+                    <textarea id="resHypStmt" class="nt-input compact" rows="2" placeholder="Testable hypothesis statement..." maxlength="600"></textarea>
+                    <div class="res-hyp-form-row">
+                      <select id="resHypStatus" class="nt-select compact">
+                        <option value="proposed">Proposed</option>
+                        <option value="testing">Testing</option>
+                        <option value="supported">Supported</option>
+                        <option value="rejected">Rejected</option>
+                        <option value="inconclusive">Inconclusive</option>
+                      </select>
+                      <button type="submit" class="nt-btn primary compact">Save</button>
+                    </div>
+                  </form>
+                  <div class="res-hyp-list" id="resHypList">
+                    <div class="muted small">No hypotheses tracked yet.</div>
+                  </div>
+                </div>
+
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Experiment History</span>
+                    <input type="text" id="resExpSearch" class="nt-input compact res-exp-search" placeholder="Filter...">
+                  </div>
+                  <div class="res-exp-list" id="resExpList">
+                    <div class="muted small">Experiments from backtests, combos, and optimizations are stored automatically.</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sub-tab 3: Persistent Reports -->
+              <div class="res-insp-pane" id="resPane-reports">
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Saved Reports</span>
+                    <button type="button" class="nt-btn compact" id="btnResSaveLastReport" title="Save latest assistant answer as a persistent report">Save Latest</button>
+                  </div>
+                  <div class="res-rep-list" id="resRepList">
+                    <div class="muted small">Reports generated in Research Report mode are persisted automatically.</div>
+                  </div>
+                </div>
+                <div class="res-insp-sec hidden" id="resRepViewerWrap">
+                  <div class="res-insp-hdr">
+                    <span id="resRepViewerTitle">Report Preview</span>
+                    <button type="button" class="nt-btn compact" id="btnResCloseRepViewer">Close</button>
+                  </div>
+                  <div class="res-rep-viewer" id="resRepViewer"></div>
+                </div>
+              </div>
+
+              <!-- Sub-tab 4: Modular Skills Manager & Importer -->
+              <div class="res-insp-pane" id="resPane-skills">
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Context Budget &amp; Selection</span>
+                    <button type="button" class="nt-btn compact" id="btnPreviewSkillMatch" title="Preview which skills match active mode &amp; composer text">Preview Match</button>
+                  </div>
+                  <div class="res-router-box">
+                    <label class="res-check-row small">
+                      <input type="checkbox" id="chkSkillAutoSelect" checked>
+                      <span>Auto-select skills dynamically by research task &amp; workload</span>
+                    </label>
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>Skill Token Budget</span>
+                        <input type="number" id="resSkillTokenBudget" class="nt-input compact mono" value="1650" min="300" max="12000" step="50">
+                      </label>
+                      <label class="res-field">
+                        <span>Max Skills / Turn</span>
+                        <input type="number" id="resSkillMaxCount" class="nt-input compact mono" value="5" min="1" max="12" step="1">
+                      </label>
+                    </div>
+                    <div class="res-workload-row small">
+                      <label><input type="checkbox" id="chkSkillRefs" checked> Include references/</label>
+                      <label><input type="checkbox" id="chkSkillExs" checked> Include examples/</label>
+                    </div>
+                    <div class="res-prov-actions">
+                      <button type="button" class="nt-btn primary compact" id="btnSaveSkillConfig">Save Skill Policy</button>
+                    </div>
+                    <div class="res-test-out hidden mono small" id="resSkillPreviewOut"></div>
+                  </div>
+                </div>
+
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Skills Library (<span class="mono" id="resSkillCount">0</span>)</span>
+                    <div class="res-inline-btns">
+                      <button type="button" class="nt-btn compact" id="btnSkillToggleImport">Import</button>
+                      <button type="button" class="nt-btn compact" id="btnSkillNew">+ New</button>
+                    </div>
+                  </div>
+                  <div class="res-skill-filters">
+                    <input type="text" id="resSkillSearch" class="nt-input compact" placeholder="Search name, tag, source...">
+                    <div class="res-grid-2">
+                      <select id="resSkillCatFilter" class="nt-select compact">
+                        <option value="all">Category: All</option>
+                        <option value="project">Project</option>
+                        <option value="trading">Trading</option>
+                        <option value="quant">Quant</option>
+                        <option value="report">Report</option>
+                        <option value="imported">Imported</option>
+                      </select>
+                      <select id="resSkillStatusFilter" class="nt-select compact">
+                        <option value="all">Status: All</option>
+                        <option value="active">Active</option>
+                        <option value="pending">Pending Approval</option>
+                        <option value="disabled">Disabled</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="res-skill-list" id="resSkillsList">
+                    <div class="muted small">Loading skills library...</div>
+                  </div>
+                </div>
+
+                <!-- Skill Detail & Inline Editor -->
+                <div class="res-insp-sec hidden" id="resSkillEditorWrap">
+                  <div class="res-insp-hdr">
+                    <span id="resSkillEditorHdr">Edit Skill</span>
+                    <button type="button" class="nt-btn compact" id="btnCloseSkillEditor">Close</button>
+                  </div>
+                  <div class="res-prov-form">
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>Skill ID (slug)</span>
+                        <input type="text" id="resSkillEditId" class="nt-input compact mono" placeholder="my-custom-skill">
+                      </label>
+                      <label class="res-field">
+                        <span>Category</span>
+                        <select id="resSkillEditCat" class="nt-select compact">
+                          <option value="project">project</option>
+                          <option value="trading">trading</option>
+                          <option value="quant">quant</option>
+                          <option value="report">report</option>
+                          <option value="coding">coding</option>
+                          <option value="imported">imported</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="res-skill-meta-box muted small" id="resSkillDetailMeta"></div>
+                    <label class="res-field">
+                      <span>SKILL.md (YAML Frontmatter + Markdown)</span>
+                      <textarea id="resSkillEditMd" class="nt-input compact mono res-skill-textarea" rows="10" placeholder="---&#10;name: my-skill&#10;title: My Custom Skill&#10;category: quant&#10;version: 1.0.0&#10;---&#10;# Instructions..."></textarea>
+                    </label>
+                    <div class="res-prov-actions">
+                      <button type="button" class="nt-btn primary compact" id="btnSaveSkillMd">Save Skill</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Secure GitHub & Local Skill Importer -->
+                <div class="res-insp-sec hidden" id="resSkillImportWrap">
+                  <div class="res-insp-hdr">
+                    <span>Import External Skills (Staged Approval)</span>
+                    <button type="button" class="nt-btn compact" id="btnCloseSkillImport">Close</button>
+                  </div>
+                  <div class="res-router-box">
+                    <div class="small muted">Imported skills are treated as untrusted text, scanned for scripts, pinned by commit SHA, and remain disabled until you click Approve.</div>
+                    <label class="res-field">
+                      <span>Public GitHub Repo or Subdir URL</span>
+                      <input type="text" id="resGhRepoUrl" class="nt-input compact mono" placeholder="https://github.com/owner/repo or .../tree/main/skills">
+                    </label>
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>Branch / Tag / SHA (optional)</span>
+                        <input type="text" id="resGhRef" class="nt-input compact mono" placeholder="default branch">
+                      </label>
+                      <div class="res-field" style="justify-content:flex-end">
+                        <button type="button" class="nt-btn primary compact" id="btnBrowseGhSkills">Browse GitHub</button>
+                      </div>
+                    </div>
+                    <div id="resGhBrowseResult" class="res-gh-results hidden"></div>
+
+                    <div class="res-mode-sep" aria-hidden="true"></div>
+                    <label class="res-field">
+                      <span>Import Local SKILL.md File</span>
+                      <input type="file" id="resLocalSkillFile" class="nt-input compact" accept=".md,.txt">
+                    </label>
+                    <div class="res-grid-2">
+                      <input type="text" id="resLocalSkillPath" class="nt-input compact mono" placeholder="Or Windows folder/SKILL.md path">
+                      <button type="button" class="nt-btn compact" id="btnImportLocalSkill">Stage Local Skill</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Skill Usage History -->
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Usage History</span>
+                    <button type="button" class="nt-btn compact" id="btnRefreshSkillUsage">Refresh</button>
+                  </div>
+                  <div class="res-skill-usage-list" id="resSkillUsageList">
+                    <div class="muted small">No recorded skill runs yet.</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sub-tab 5: Intelligent Model Router, Telemetry & Provider Settings -->
+              <div class="res-insp-pane" id="resPane-providers">
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Intelligent Model Router</span>
+                    <div class="res-inline-btns">
+                      <button type="button" class="nt-btn compact" id="btnResPreviewPlan" title="Preview provider ranking &amp; exclusions for current mode">Plan</button>
+                      <button type="button" class="nt-btn compact" id="btnResBenchmark" title="Benchmark tool-calling &amp; latency across configured providers">Benchmark</button>
+                    </div>
+                  </div>
+                  <div class="res-router-box">
+                    <label class="res-field">
+                      <span>Routing Mode</span>
+                      <select id="resRouterMode" class="nt-select compact">
+                        <option value="free_first">Free &amp; Local First</option>
+                        <option value="subscription_first">Subscription First (Authorized Workloads)</option>
+                        <option value="quality_first">Quality First (Frontier + Tool Benchmark)</option>
+                        <option value="speed_first">Speed First (Lowest Latency)</option>
+                        <option value="cost_optimized">Cost Optimized ($0 then lowest $/1M)</option>
+                        <option value="manual">Manual Selection (No Auto-Switch)</option>
+                      </select>
+                    </label>
+                    <label class="res-check-row small">
+                      <input type="checkbox" id="chkResAllowPaidFallback">
+                      <span>Allow fallback to Metered Paid APIs (off prevents silent billing)</span>
+                    </label>
+                    <label class="res-check-row small">
+                      <input type="checkbox" id="chkResAllowRestricted">
+                      <span>Override workload separation for coding runtimes (not recommended)</span>
+                    </label>
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>Daily Cost Cap ($)</span>
+                        <input type="number" id="resRouterCostCap" class="nt-input compact mono" value="5" min="0" step="0.5">
+                      </label>
+                      <label class="res-field">
+                        <span>Daily Req Cap (0=∞)</span>
+                        <input type="number" id="resRouterReqCap" class="nt-input compact mono" value="0" min="0" step="10">
+                      </label>
+                    </div>
+                    <div class="res-prov-actions">
+                      <button type="button" class="nt-btn compact" id="btnResClearCooldowns">Clear Cooldowns</button>
+                      <button type="button" class="nt-btn primary compact" id="btnResSaveRouter">Save Policy</button>
+                    </div>
+                    <div class="res-test-out hidden mono small" id="resPlanOut"></div>
+                  </div>
+                </div>
+
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Provider Health &amp; Daily Telemetry</span>
+                    <span class="mono small muted" id="resDailyTotals">0 req · $0.00</span>
+                  </div>
+                  <div class="res-table-scroll" id="resRouterStatsWrap"></div>
+                </div>
+
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Provider Profile</span>
+                    <div class="res-inline-btns">
+                      <button type="button" class="nt-btn compact" id="btnResNewProvider">+ New</button>
+                      <button type="button" class="nt-btn compact" id="btnResDelProvider">Delete</button>
+                    </div>
+                  </div>
+                  <div class="res-grid-2">
+                    <select id="resProvSelect" class="nt-select compact"></select>
+                    <select id="resProvPreset" class="nt-select compact" title="Load a provider template">
+                      <option value="">Load Preset...</option>
+                    </select>
+                  </div>
+
+                  <form id="resProvForm" class="res-prov-form">
+                    <input type="hidden" id="resProvId">
+                    <input type="hidden" id="resProvPresetKey">
+                    <label class="res-field">
+                      <span>Profile Name</span>
+                      <input type="text" id="resProvName" class="nt-input compact" required>
+                    </label>
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>Backend Type</span>
+                        <select id="resProvType" class="nt-select compact">
+                          <option value="openai-compatible">OpenAI-Compatible (Ollama/Groq/OpenRouter/vLLM)</option>
+                          <option value="gemini">Google Gemini API</option>
+                          <option value="openai">OpenAI API</option>
+                          <option value="anthropic">Anthropic Claude API</option>
+                          <option value="codex">OpenAI Codex CLI (App-Server)</option>
+                          <option value="antigravity">Google Antigravity (agy ACP)</option>
+                          <option value="opencode">OpenCode (ACP)</option>
+                          <option value="claude_acp">Claude Agent (ACP)</option>
+                          <option value="custom_acp">Custom Local ACP Agent</option>
+                        </select>
+                      </label>
+                      <label class="res-field">
+                        <span>Billing Class</span>
+                        <select id="resProvBilling" class="nt-select compact">
+                          <option value="local_free">Local Free</option>
+                          <option value="free_tier">Free API Tier</option>
+                          <option value="subscription">Subscription (BYOS)</option>
+                          <option value="metered_paid">Metered Paid API</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div id="resHttpFields" class="res-prov-form">
+                      <label class="res-field">
+                        <span>API Base URL</span>
+                        <input type="text" id="resProvBaseUrl" class="nt-input compact mono" placeholder="http://127.0.0.1:11434/v1">
+                      </label>
+                      <label class="res-field">
+                        <span>API Key <small class="muted mono" id="resProvKeyStatus">(not set)</small></span>
+                        <input type="password" id="resProvApiKey" class="nt-input compact mono" placeholder="Enter key to store AES-256-GCM encrypted on server" autocomplete="new-password">
+                      </label>
+                    </div>
+
+                    <div id="resRuntimeFields" class="res-prov-form hidden">
+                      <label class="res-field">
+                        <span>Executable Path Override (optional)</span>
+                        <input type="text" id="resProvRuntimeCmd" class="nt-input compact mono" placeholder="Auto-detect on PATH (or full path)">
+                      </label>
+                      <div class="res-grid-2">
+                        <label class="res-field">
+                          <span>Args (space-separated)</span>
+                          <input type="text" id="resProvRuntimeArgs" class="nt-input compact mono" placeholder="acp">
+                        </label>
+                        <label class="res-field">
+                          <span>Reasoning / Thinking</span>
+                          <select id="resProvEffort" class="nt-select compact">
+                            <option value="low">Low</option>
+                            <option value="medium" selected>Medium</option>
+                            <option value="high">High</option>
+                            <option value="xhigh">xHigh (Codex)</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="res-field">
+                      <div class="res-field-row">
+                        <span>Model ID</span>
+                        <button type="button" class="nt-btn compact" id="btnResDiscoverModels">Discover Models</button>
+                      </div>
+                      <input type="text" id="resProvModel" class="nt-input compact mono" placeholder="qwen3:32b">
+                      <select id="resDiscoveredModels" class="nt-select compact hidden" style="margin-top:4px"></select>
+                    </div>
+
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>Context Window</span>
+                        <input type="number" id="resProvCtx" class="nt-input compact mono" value="32768" min="4096" max="2000000" step="1024">
+                      </label>
+                      <label class="res-field">
+                        <span>Max Output Tokens</span>
+                        <input type="number" id="resProvMaxOut" class="nt-input compact mono" value="2048" min="128" max="32768" step="128">
+                      </label>
+                    </div>
+
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>Temperature</span>
+                        <input type="number" id="resProvTemp" class="nt-input compact mono" value="0.2" min="0" max="2" step="0.05">
+                      </label>
+                      <label class="res-field">
+                        <span>Tool Calling</span>
+                        <select id="resProvToolMode" class="nt-select compact">
+                          <option value="auto">Auto (Native + JSON Fallback)</option>
+                          <option value="native">Native Function Calling</option>
+                          <option value="json-fallback">Structured JSON Fallback</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>Quality Tier</span>
+                        <select id="resProvQuality" class="nt-select compact">
+                          <option value="standard">Standard</option>
+                          <option value="strong">Strong</option>
+                          <option value="frontier">Frontier</option>
+                        </select>
+                      </label>
+                      <label class="res-field">
+                        <span>Priority (1–100)</span>
+                        <input type="number" id="resProvPriority" class="nt-input compact mono" value="75" min="1" max="100">
+                      </label>
+                    </div>
+
+                    <div class="res-grid-2">
+                      <label class="res-field">
+                        <span>$/1M Input Tokens</span>
+                        <input type="number" id="resProvPriceIn" class="nt-input compact mono" value="0" min="0" step="0.01">
+                      </label>
+                      <label class="res-field">
+                        <span>$/1M Output Tokens</span>
+                        <input type="number" id="resProvPriceOut" class="nt-input compact mono" value="0" min="0" step="0.01">
+                      </label>
+                    </div>
+
+                    <div class="res-workload-row small">
+                      <span>Workloads:</span>
+                      <label><input type="checkbox" id="chkResWlQuant" checked> Quant Research</label>
+                      <label><input type="checkbox" id="chkResWlCode" checked> Coding Assist</label>
+                    </div>
+
+                    <div class="res-workload-row small">
+                      <label><input type="checkbox" id="chkResProvEnabled" checked> Enabled</label>
+                      <label><input type="checkbox" id="chkResProvPaidOk"> Approve for Paid Fallback</label>
+                    </div>
+
+                    <label class="res-field">
+                      <span>Custom HTTP Headers (JSON)</span>
+                      <textarea id="resProvHeaders" class="nt-input compact mono" rows="2" placeholder='{"X-Custom-Header":"value"}'></textarea>
+                    </label>
+
+                    <div class="res-prov-actions">
+                      <button type="button" class="nt-btn compact" id="btnResTestConn">Test Connection</button>
+                      <button type="submit" class="nt-btn primary compact">Save &amp; Activate</button>
+                    </div>
+                    <div class="res-test-out hidden mono small" id="resTestOut"></div>
+                  </form>
+                </div>
+              </div>
+
+              <!-- Sub-tab 5: Native Agent Runtimes, Subscriptions & Checkpoints + MCP Tools -->
+              <div class="res-insp-pane" id="resPane-runtimes">
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Native Agent Runtimes (BYOS / ACP)</span>
+                    <button type="button" class="nt-btn compact" id="btnResProbeRuntimes">Re-Scan</button>
+                  </div>
+                  <div class="muted small">Uses official installed CLIs &amp; ACP adapters (`codex app-server`, `agy acp`, `opencode acp`, `claude-agent-acp`) — zero cookie scraping or client spoofing.</div>
+                  <div class="res-runtimes-list" id="resRuntimesList">
+                    <div class="muted small">Scanning installed CLIs...</div>
+                  </div>
+                </div>
+
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Paused / Resumable Checkpoints</span>
+                  </div>
+                  <div class="res-cp-list" id="resCheckpointsList">
+                    <div class="muted small">No interrupted runs waiting to resume.</div>
+                  </div>
+                </div>
+
+                <div class="res-insp-sec">
+                  <div class="res-insp-hdr">
+                    <span>Local brain-mcp Tools (<span class="mono" id="resMcpToolCount">0</span>)</span>
+                  </div>
+                  <div class="res-tool-catalog" id="resMcpToolList">
+                    <div class="muted small">Connecting over local STDIO...</div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -1354,14 +2088,125 @@
     </div>
   </div>
 
+  <!-- Reusable In-App Name Prompt Modal (iframe-safe replacement for window.prompt) -->
+  <div class="modal-backdrop hidden" id="appPromptModal">
+    <div class="modal app-prompt-modal">
+      <div class="modal-header">
+        <div>
+          <h3 style="margin:0" id="appPromptTitle">Save Name</h3>
+          <div class="muted small" id="appPromptSub">Enter a name below</div>
+        </div>
+        <button type="button" class="nt-btn icon-only" id="btnAppPromptClose">✕</button>
+      </div>
+      <form id="appPromptForm" style="padding:14px;display:flex;flex-direction:column;gap:12px">
+        <input type="text" id="appPromptInput" class="nt-input" autocomplete="off" maxlength="96" required>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button type="button" class="nt-btn" id="btnAppPromptCancel">Cancel</button>
+          <button type="submit" class="nt-btn primary" id="btnAppPromptOk">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Visual Signal, Speed of Tape Legend & Shortcuts Modal (?) -->
+  <div class="modal-backdrop hidden" id="legendGuideModal">
+    <div class="modal legend-guide-modal">
+      <div class="modal-header">
+        <div>
+          <h3 style="margin:0">Orderflow Visual Legend &amp; Controls</h3>
+          <div class="muted small">Speed of Tape drive colors, compact signal badges, and keyboard/trackpad shortcuts (?)</div>
+        </div>
+        <button type="button" class="nt-btn icon-only" id="btnCloseLegendGuide">✕</button>
+      </div>
+      <div class="lg-body">
+        <div class="lg-grid">
+          <div class="lg-card">
+            <div class="lg-card-title">Speed of Tape Drive Plumes</div>
+            <div class="lg-row"><span class="lg-tape-swatch bull"></span><div><strong>Bull Drive</strong><span class="muted">Fast buying tape making upward price progress</span></div></div>
+            <div class="lg-row"><span class="lg-tape-swatch bear"></span><div><strong>Bear Drive</strong><span class="muted">Fast selling tape driving price downward</span></div></div>
+            <div class="lg-row"><span class="lg-tape-swatch stall"></span><div><strong>Tape Stall / Absorption</strong><span class="muted">Fast directional tape trapped against passive wall</span></div></div>
+            <div class="lg-row"><span class="lg-tape-swatch mixed"></span><div><strong>2-Way Churn</strong><span class="muted">High-speed balanced institutional battle</span></div></div>
+          </div>
+
+          <div class="lg-card">
+            <div class="lg-card-title">On-Chart Signal Badges &amp; Glyphs</div>
+            <div class="lg-row"><span class="lg-chip-sample star">★ 6 LONG</span><div><strong>Agreement Callout</strong><span class="muted">Multi-factor confluence setup with leader line</span></div></div>
+            <div class="lg-row"><span class="lg-chip-sample bull">RXN ▲</span><div><strong>Zone Reaction</strong><span class="muted">Price reacting off active stack/absorption zone</span></div></div>
+            <div class="lg-row"><span class="lg-chip-sample bear">BOS / CHoCH</span><div><strong>Market Structure</strong><span class="muted">Break of Structure or Change of Character</span></div></div>
+            <div class="lg-row"><span class="lg-chip-sample amber">STOP / 50%</span><div><strong>Liquidity &amp; Retest</strong><span class="muted">Stop run sweep or 50% zone retest entry</span></div></div>
+            <div class="lg-row"><span class="lg-chip-sample cyan">⚡ / ◆ / ●</span><div><strong>Micro-Flow Glyphs</strong><span class="muted">Sweep bolt, Early Abs diamond, Heavy Abs node</span></div></div>
+          </div>
+        </div>
+
+        <div class="lg-card">
+          <div class="lg-card-title">Navigation &amp; Keyboard Shortcuts</div>
+          <div class="lg-kbd-grid">
+            <div class="lg-kbd-item"><kbd>Scroll / Pinch</kbd><span>Zoom timeline</span></div>
+            <div class="lg-kbd-item"><kbd>Trackpad ⇄ / Shift+Scroll</kbd><span>Pan horizontally</span></div>
+            <div class="lg-kbd-item"><kbd>Scroll Price Axis</kbd><span>Stretch vertical scale</span></div>
+            <div class="lg-kbd-item"><kbd>Double-Click Chart</kbd><span>Inspect bar / Auto-Fit</span></div>
+            <div class="lg-kbd-item"><kbd>F</kbd><span>Auto-Fit price scale</span></div>
+            <div class="lg-kbd-item"><kbd>M</kbd><span>Cycle Footprint / Candle mode</span></div>
+            <div class="lg-kbd-item"><kbd>Ctrl+K</kbd><span>Command Palette</span></div>
+            <div class="lg-kbd-item"><kbd>Shift+F</kbd><span>Zen Full-Screen chart</span></div>
+            <div class="lg-kbd-item"><kbd>Alt+H</kbd><span>Draw Horizontal Level</span></div>
+            <div class="lg-kbd-item"><kbd>Alt+S</kbd><span>Export PNG Snapshot</span></div>
+            <div class="lg-kbd-item"><kbd>Space / ← →</kbd><span>Replay Play &amp; Step</span></div>
+            <div class="lg-kbd-item"><kbd>?</kbd><span>Toggle this Visual Legend</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dedicated Quantitative & Order-Flow Indicators Picker Modal -->
+  <div class="modal-backdrop hidden" id="indicatorsModal">
+    <div class="modal ind-modal">
+      <div class="modal-header">
+        <div>
+          <h3 style="margin:0">Indicators &amp; Quantitative Studies</h3>
+          <div class="muted small">Add chart overlays, session levels, and oscillator sub-panes with optional HTF (1m/5m/15m/30m Cairo) calculation — active formulas also feed Combination Lab &amp; brain-mcp.</div>
+        </div>
+        <button type="button" class="nt-btn icon-only" id="btnCloseIndicators">✕</button>
+      </div>
+
+      <div class="ind-presets-bar">
+        <span class="ind-presets-lbl">Presets:</span>
+        <div id="indPresetsList" class="ind-presets-list"></div>
+        <button type="button" class="nt-btn compact" id="btnIndClearAll" title="Disable all custom indicators">Clear All</button>
+      </div>
+
+      <div class="ind-modal-body">
+        <div class="ind-catalog-pane">
+          <div class="ind-cat-controls">
+            <input type="search" id="indCatalogSearch" class="nt-input" placeholder="Search indicators (FVG, Bollinger, VWAP, IB, RSI, Squeeze...)" autocomplete="off">
+            <div class="ind-cat-tabs" id="indCategoryTabs"></div>
+          </div>
+          <div class="ind-cat-list" id="indCatalogList"></div>
+        </div>
+
+        <div class="ind-active-pane">
+          <div class="ind-active-hdr">
+            <span class="card-title" style="margin:0">Active Indicators (<span class="mono" id="indStackCount">0</span>)</span>
+            <span class="muted small">Click to inspect parameters</span>
+          </div>
+          <div class="ind-stack-list" id="indActiveStack"></div>
+          <div class="ind-inspector" id="indParamInspector"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Non-Blocking Toast Stack -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <script src="/apibase.js"></script>
+  <script src="/indicators-engine.js"></script>
   <script src="/drawings.js"></script>
   <script src="/chart.js"></script>
   <script src="/lab.js"></script>
   <script src="/combolab.js"></script>
+  <script src="/research.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

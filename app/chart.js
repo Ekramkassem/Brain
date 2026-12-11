@@ -11,6 +11,10 @@ class BrainFootprintChart {
     this.cb = callbacks;
 
     this.session = null;
+    this._rawSession = null;
+    this._rawIdxToAggIdx = null;
+    const savedChartTf = (() => { try { return localStorage.getItem('ofb_chartTimeframe_v1'); } catch { return null; } })();
+    this.chartTimeframe = ['40R', '1m', '5m', '15m', '30m'].includes(savedChartTf) ? savedChartTf : '40R';
     this.dom = null;
     this._lastValidDom = null;
     this._domHistorySessionDate = null;
@@ -34,6 +38,7 @@ class BrainFootprintChart {
     this.yMax = 100;
     this.cvdPanelH = Number(localStorage.getItem('ofb_cvdPanelH')) || 150;
     this.stripPanelH = Number(localStorage.getItem('ofb_stripPanelH')) || 68;
+    this.oscPanelH = Math.max(64, Math.min(260, Number(localStorage.getItem('ofb_oscPanelH')) || 110));
     this.cvdAutoY = true;
     this.cvdYMin = -100;
     this.cvdYMax = 100;
@@ -112,6 +117,7 @@ class BrainFootprintChart {
     };
     this.customSignalDefs = [];
     this.customSignalMatches = {};
+    this.researchHighlights = [];
 
     this.visualOpts = {
       displayMode: 'Execution',
@@ -173,6 +179,49 @@ class BrainFootprintChart {
       useDeepEfforts: true,
       enableTapeSpeed: true
     };
+    this.mtfPalette = {
+      '15m':     { hex: '#38bdf8', rgb: '56, 189, 248',  label: '15m',  z: 6 },
+      '30m':     { hex: '#2dd4bf', rgb: '45, 212, 191',  label: '30m',  z: 5 },
+      '1h':      { hex: '#818cf8', rgb: '129, 140, 248', label: '1h',   z: 4 },
+      '4h':      { hex: '#f59e0b', rgb: '245, 158, 11',  label: '4h',   z: 1 },
+      'ETH':     { hex: '#60a5fa', rgb: '96, 165, 250',  label: 'ETH',  z: 2 },
+      'RTH':     { hex: '#ffd166', rgb: '255, 209, 102', label: 'RTH',  z: 3 },
+      'SESSION': { hex: '#ffd166', rgb: '255, 209, 102', label: 'SESS', z: 0 }
+    };
+    this.mtfProfileOpts = {
+      enabled: true,
+      timeframes: {
+        '15m': false,
+        '30m': true,
+        '1h': true,
+        '4h': false,
+        'ETH': true,
+        'RTH': true,
+        'SESSION': true
+      },
+      showVolume: true,
+      showDelta: true,
+      showPoc: true,
+      showVa: true,
+      showVpoc: true,
+      sessionSplitMode: 'eth_rth',
+      inlineWidthPct: 38,
+      rightRailWidthPx: 74,
+      opacity: 0.78,
+      tickGroup: 0
+    };
+    this._mtfCache = null;
+    this._mtfReplayCache = null;
+    this.customIndicators = [];
+    this.priorSessionSummary = null;
+    this.avwapAnchorTargetUid = null;
+    this._indCache = null;
+    this._oscAxisRanges = [];
+    this._nyFmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false
+    });
     this.isPlaying = false;
     this.cvdVisualOpts = {
       showZeroLine: true,
@@ -275,6 +324,103 @@ class BrainFootprintChart {
   fmtTime(ms) { return ms ? this.timeFmt.format(new Date(ms)) : '--:--:--'; }
   fmtShortTime(ms) { return ms ? this.shortTimeFmt.format(new Date(ms)) : '--:--'; }
 
+  _buildAggregatedViewSession(rawSession, tf) {
+    if (!rawSession || !tf || tf === '40R' || !window.BrainIndicatorsEngine?.aggregateFramesByTimeframe) {
+      return { session: rawSession, rawToView: null };
+    }
+    const rawFrames = rawSession.frames || [];
+    if (!rawFrames.length) return { session: rawSession, rawToView: null };
+    const aggFrames = window.BrainIndicatorsEngine.aggregateFramesByTimeframe(rawFrames, tf);
+    if (!Array.isArray(aggFrames) || !aggFrames.length) return { session: rawSession, rawToView: null };
+    const rawToView = new Int32Array(rawFrames.length).fill(-1);
+    const rawBarToAggBar = new Map();
+    for (let vi = 0; vi < aggFrames.length; vi++) {
+      const af = aggFrames[vi];
+      const s = Math.max(0, af.srcStartIdx ?? 0);
+      const e = Math.min(rawFrames.length - 1, af.srcEndIdx ?? s);
+      for (let r = s; r <= e; r++) {
+        rawToView[r] = vi;
+        const rb = rawFrames[r]?.barIndex;
+        if (rb != null) rawBarToAggBar.set(rb, af.barIndex);
+      }
+    }
+    const drawEvents = (rawSession.drawEvents || []).map(ev => {
+      const mapped = rawBarToAggBar.get(ev[0]);
+      return mapped != null ? [mapped, ...ev.slice(1)] : ev;
+    });
+    return {
+      rawToView,
+      session: {
+        ...rawSession,
+        _isAggregated: true,
+        _chartTimeframe: tf,
+        frames: aggFrames,
+        drawEvents,
+        mtfProfiles: null,
+        mtfVpocs: null
+      }
+    };
+  }
+
+  _rebuildBarMaps(rawSession, viewSession, rawToView) {
+    this.barToLocal = new Map();
+    const viewFrames = viewSession?.frames || [];
+    for (let i = 0; i < viewFrames.length; i++) {
+      if (viewFrames[i]?.barIndex != null) this.barToLocal.set(viewFrames[i].barIndex, i);
+    }
+    if (rawToView && rawSession?.frames) {
+      const rawFrames = rawSession.frames;
+      for (let r = 0; r < rawFrames.length; r++) {
+        const rb = rawFrames[r]?.barIndex;
+        const vi = rawToView[r];
+        if (rb != null && vi != null && !this.barToLocal.has(rb)) {
+          this.barToLocal.set(rb, vi);
+        }
+      }
+    }
+    this.eventsByLocal = new Map();
+    for (const ev of viewSession?.drawEvents || []) {
+      const i = this.barToLocal.get(ev[0]);
+      if (i == null) continue;
+      if (!this.eventsByLocal.has(i)) this.eventsByLocal.set(i, []);
+      this.eventsByLocal.get(i).push(ev);
+    }
+  }
+
+  mapRawIndex(rawIdx) {
+    if (this._rawIdxToAggIdx && rawIdx >= 0 && rawIdx < this._rawIdxToAggIdx.length) {
+      return this._rawIdxToAggIdx[rawIdx];
+    }
+    return rawIdx;
+  }
+
+  setChartTimeframe(tf) {
+    const next = ['40R', '1m', '5m', '15m', '30m'].includes(tf) ? tf : '40R';
+    if (next === this.chartTimeframe) return this.session;
+    const prevFrames = this.session?.frames || [];
+    const wasAtEnd = !prevFrames.length || this.replayIndex >= prevFrames.length - 1;
+    const anchorMs = prevFrames[Math.max(0, Math.min(prevFrames.length - 1, this.replayIndex))]?.bar?.[0] || null;
+    const halfVis = this._layout ? Math.floor((this._layout.plotW / this.barWidth) * 0.35) : 15;
+    const centerIdx = Math.max(0, Math.min(prevFrames.length - 1, Math.round(this.rightEdgeIndex - halfVis)));
+    const centerMs = prevFrames[centerIdx]?.bar?.[0] || anchorMs;
+
+    this.chartTimeframe = next;
+    try { localStorage.setItem('ofb_chartTimeframe_v1', next); } catch {}
+    if (!this._rawSession) return null;
+
+    this.setSession(this._rawSession, { preservePosition: false });
+    const newFrames = this.session?.frames || [];
+    if (!wasAtEnd && anchorMs && newFrames.length) {
+      const newReplay = Math.max(0, Math.min(newFrames.length - 1, this._findBarAtTime(anchorMs)));
+      const newCenter = centerMs ? Math.max(0, Math.min(newFrames.length - 1, this._findBarAtTime(centerMs))) : newReplay;
+      this.replayIndex = newReplay;
+      this.rightEdgeIndex = Math.min(this.replayIndex + this.rightMarginBars, newCenter + halfVis);
+      this.autoY = true;
+      this.requestDraw();
+    }
+    return this.session;
+  }
+
   setSession(session, opts = {}) {
     const nextDate = session?.date || null;
     if (this._domHistorySessionDate && nextDate && nextDate !== this._domHistorySessionDate) {
@@ -283,20 +429,20 @@ class BrainFootprintChart {
       this._lastValidDom = null;
     }
     if (nextDate) this._domHistorySessionDate = nextDate;
-    this.session = session;
-    this.barToLocal = new Map((session?.frames || []).map((f, i) => [f.barIndex, i]));
-    this.eventsByLocal = new Map();
-    for (const ev of session?.drawEvents || []) {
-      const i = this.barToLocal.get(ev[0]);
-      if (i == null) continue;
-      if (!this.eventsByLocal.has(i)) this.eventsByLocal.set(i, []);
-      this.eventsByLocal.get(i).push(ev);
-    }
+    this._rawSession = session;
+    const built = this._buildAggregatedViewSession(session, this.chartTimeframe);
+    const viewSession = built.session;
+    this._rawIdxToAggIdx = built.rawToView;
+    this.session = viewSession;
+    this._rebuildBarMaps(session, viewSession, built.rawToView);
     this.stopCache = { index: -1, ptr: 0, map: new Map() };
     this._cvdCache = null;
+    this._mtfCache = null;
+    this._mtfReplayCache = null;
+    this._indCache = null;
     this.selectedFill = null;
 
-    const total = session?.frames?.length || 0;
+    const total = viewSession?.frames?.length || 0;
     if (opts.preservePosition && total > 0) {
       this.replayIndex = Math.min(this.replayIndex, total - 1);
       this.rightEdgeIndex = Math.max(0, Math.min(this.rightEdgeIndex, this.replayIndex + this.maxRightMarginBars));
@@ -305,8 +451,186 @@ class BrainFootprintChart {
       this.rightEdgeIndex = this.replayIndex + this.rightMarginBars;
       this.autoY = true;
     }
-    this.drawings?.setSession(session);
+    this.drawings?.setSession(viewSession);
     this.requestDraw();
+  }
+
+  setMtfProfileOpts(partial = {}) {
+    if (partial.timeframes) {
+      this.mtfProfileOpts.timeframes = { ...this.mtfProfileOpts.timeframes, ...partial.timeframes };
+    }
+    const { timeframes, ...rest } = partial;
+    Object.assign(this.mtfProfileOpts, rest);
+    this.requestDraw();
+  }
+
+  _getMtfBucketId(tf, epochMs) {
+    if (!epochMs) return null;
+    const parts = this._nyFmt.formatToParts(new Date(epochMs));
+    let y = 1970, m = 1, d = 1, h = 0, min = 0;
+    for (const p of parts) {
+      if (p.type === 'year') y = Number(p.value);
+      else if (p.type === 'month') m = Number(p.value);
+      else if (p.type === 'day') d = Number(p.value);
+      else if (p.type === 'hour') h = Number(p.value) % 24;
+      else if (p.type === 'minute') min = Number(p.value);
+    }
+    const pad2 = n => String(n).padStart(2, '0');
+    const cal = `${y}-${pad2(m)}-${pad2(d)}`;
+    let td = cal;
+    if (h >= 18) {
+      const next = new Date(Date.UTC(y, m - 1, d + 1));
+      td = `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-${pad2(next.getUTCDate())}`;
+    }
+    const mins = h * 60 + min;
+    const up = tf.toUpperCase();
+    if (up === '15M') return `15m_${cal}_${pad2(h)}${pad2(Math.floor(min / 15) * 15)}`;
+    if (up === '30M') return `30m_${cal}_${pad2(h)}${pad2(Math.floor(min / 30) * 30)}`;
+    if (up === '1H') return `1h_${cal}_${pad2(h)}`;
+    if (up === '4H') return `4h_${cal}_${pad2(Math.floor(h / 4) * 4)}`;
+    if (up === 'ETH') return (mins >= 18 * 60 || mins < 9 * 60 + 30) ? `ETH_${td}` : null;
+    if (up === 'RTH') return (mins >= 9 * 60 + 30 && mins < 17 * 60) ? `RTH_${td}` : null;
+    if (up === 'SESSION') return `SESSION_${td}`;
+    return null;
+  }
+
+  _computeClientVa(volMap, deltaMap) {
+    if (!volMap.size) return { poc: 0, vah: 0, val: 0, totalVolume: 0, netDelta: 0 };
+    const keys = Array.from(volMap.keys()).sort((a, b) => a - b);
+    let totalVolume = 0, netDelta = 0, maxVol = -1, pocKey = keys[0], pocIdx = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i], v = volMap.get(k) || 0;
+      totalVolume += v;
+      netDelta += deltaMap.get(k) || 0;
+      if (v > maxVol) { maxVol = v; pocKey = k; pocIdx = i; }
+    }
+    const target = totalVolume * 0.70;
+    let accum = maxVol, lo = pocIdx, hi = pocIdx;
+    while (accum < target && (lo > 0 || hi < keys.length - 1)) {
+      const dn = (lo > 0 ? volMap.get(keys[lo - 1]) : 0) + (lo > 1 ? volMap.get(keys[lo - 2]) : 0);
+      const up = (hi < keys.length - 1 ? volMap.get(keys[hi + 1]) : 0) + (hi < keys.length - 2 ? volMap.get(keys[hi + 2]) : 0);
+      if (up >= dn && hi < keys.length - 1) accum += volMap.get(keys[++hi]) || 0;
+      else if (lo > 0) accum += volMap.get(keys[--lo]) || 0;
+      else break;
+    }
+    return { poc: pocKey / 4, vah: keys[hi] / 4, val: keys[lo] / 4, totalVolume, netDelta };
+  }
+
+  _synthesizeMtfFromFrames(frames, maxLocalIdx) {
+    const tfs = ['15m', '30m', '1h', '4h', 'ETH', 'RTH', 'SESSION'];
+    const closed = [];
+    const active = new Map();
+    const vpocs = [];
+    const snap = (b, isDeveloping) => {
+      const st = this._computeClientVa(b.vol, b.delta);
+      const rows = Array.from(b.vol.entries()).sort((a, c) => a[0] - c[0]).map(([t, v]) => [t / 4, v, b.delta.get(t) || 0]);
+      return {
+        tf: b.tf, bucketId: b.bucketId,
+        startBar: b.startBar, endBar: b.endBar,
+        startMs: b.startMs, endMs: b.endMs,
+        isDeveloping, ...st, rows
+      };
+    };
+    const end = Math.min(frames.length - 1, maxLocalIdx);
+    for (let i = 0; i <= end; i++) {
+      const f = frames[i];
+      if (!f?.bar) continue;
+      const [epochMs, , high, low, close, vol, delta] = f.bar;
+      const barIdx = f.barIndex ?? i;
+      for (const vp of vpocs) {
+        if (!vp.isVirgin) continue;
+        if (barIdx > vp.startBar && low <= vp.price && high >= vp.price) {
+          vp.isVirgin = false;
+          vp.filledBar = barIdx;
+        }
+      }
+      const lowTick = Math.round(low * 4);
+      const hasFp = Array.isArray(f.footprint) && f.footprint.length > 0;
+      for (const tf of tfs) {
+        const bid = this._getMtfBucketId(tf, epochMs);
+        let cur = active.get(tf) || null;
+        if (cur && (!bid || cur.bucketId !== bid)) {
+          if (cur.vol.size > 0) {
+            const done = snap(cur, false);
+            closed.push(done);
+            if (done.poc > 0) {
+              const filledNow = low <= done.poc && high >= done.poc;
+              vpocs.push({
+                tf: done.tf, bucketId: done.bucketId, price: done.poc,
+                startBar: done.endBar, filledBar: filledNow ? barIdx : -1, isVirgin: !filledNow
+              });
+            }
+          }
+          active.delete(tf);
+          cur = null;
+        }
+        if (!bid) continue;
+        if (!cur) {
+          cur = { tf, bucketId: bid, startBar: barIdx, endBar: barIdx, startMs: epochMs, endMs: epochMs, vol: new Map(), delta: new Map() };
+          active.set(tf, cur);
+        }
+        cur.endBar = barIdx;
+        cur.endMs = epochMs;
+        if (hasFp) {
+          for (const [off, bVol, uVol, aVol] of f.footprint) {
+            const tv = (bVol || 0) + (uVol || 0) + (aVol || 0);
+            if (tv <= 0) continue;
+            const k = off < 2000 ? lowTick + off : off;
+            cur.vol.set(k, (cur.vol.get(k) || 0) + tv);
+            cur.delta.set(k, (cur.delta.get(k) || 0) + ((aVol || 0) - (bVol || 0)));
+          }
+        } else if ((vol || 0) > 0) {
+          const mk = Math.round(((high + low + close) / 3) * 4);
+          cur.vol.set(mk, (cur.vol.get(mk) || 0) + vol);
+          cur.delta.set(mk, (cur.delta.get(mk) || 0) + (delta || 0));
+        }
+      }
+    }
+    for (const cur of active.values()) {
+      if (cur.vol.size > 0) closed.push(snap(cur, true));
+    }
+    return { profiles: closed, vpocs, synthesized: true };
+  }
+
+  _getMtfData(activeIdx) {
+    const frames = this.session?.frames || [];
+    if (!frames.length) return { profiles: [], vpocs: [], synthesized: false };
+    const isFullEnd = activeIdx >= frames.length - 1;
+    if (isFullEnd) {
+      if (Array.isArray(this.session.mtfProfiles) && this.session.mtfProfiles.length > 0) {
+        return {
+          profiles: this.session.mtfProfiles,
+          vpocs: this.session.mtfVpocs || [],
+          synthesized: false
+        };
+      }
+      if (this._mtfCache && this._mtfCache.len === frames.length) return this._mtfCache.data;
+      const data = this._synthesizeMtfFromFrames(frames, frames.length - 1);
+      this._mtfCache = { len: frames.length, data };
+      return data;
+    }
+    // Replay mode: build causal snapshot clipped cleanly at activeIdx
+    if (this._mtfReplayCache && this._mtfReplayCache.idx === activeIdx && this._mtfReplayCache.len === frames.length) {
+      return this._mtfReplayCache.data;
+    }
+    const data = this._synthesizeMtfFromFrames(frames, activeIdx);
+    data.synthesized = !(Array.isArray(this.session.mtfProfiles) && this.session.mtfProfiles.length > 0);
+    this._mtfReplayCache = { idx: activeIdx, len: frames.length, data };
+    return data;
+  }
+
+  getActiveMtfSummary(localIdx) {
+    const frames = this.session?.frames || [];
+    if (!frames.length) return null;
+    const idx = Math.max(0, Math.min(frames.length - 1, localIdx ?? this.replayIndex));
+    const data = this._getMtfData(idx);
+    const barIdx = frames[idx]?.barIndex ?? idx;
+    const activeByTf = {};
+    for (const p of data.profiles) {
+      if (p.startBar <= barIdx && p.endBar >= barIdx) activeByTf[p.tf] = p;
+    }
+    const virginCount = (data.vpocs || []).filter(v => v.isVirgin && v.startBar <= barIdx).length;
+    return { activeByTf, virginCount, synthesized: data.synthesized };
   }
 
   _syncRightMargin() {
@@ -338,92 +662,16 @@ class BrainFootprintChart {
     this.cb.onFrameChange?.(clamped, this.session.frames[clamped]);
   }
 
-  /**
-   * Updates or appends the live forming 40-Range Volumetric bar in real time without
-   * resetting the user's manual zoom/pan (follows the right edge if already at the end).
-   */
-  updateLiveFormingFrame(formingFrame) {
-    if (!formingFrame) return;
-    if (!this.session) {
-      this.session = { date: 'LIVE', frames: [formingFrame], zones: {}, profiles: [], stopProfile: [], fills: [] };
-      this.barToLocal = new Map([[formingFrame.barIndex, 0]]);
-      this.replayIndex = 0;
-      this.rightEdgeIndex = this.rightMarginBars;
-      this.autoY = true;
-      this.requestDraw();
-      return;
-    }
-    const frames = this.session.frames;
-    const prevLast = frames.length - 1;
-    const last = frames[prevLast];
-    const wasAtEnd = this.replayIndex >= prevLast && this.rightEdgeIndex >= prevLast - 1.5;
-    const margin = wasAtEnd
-      ? Math.max(0, Math.min(this.maxRightMarginBars, this.rightEdgeIndex - prevLast))
-      : this.rightMarginBars;
-    if (last && last.isForming) {
-      frames[prevLast] = formingFrame;
-    } else {
-      frames.push(formingFrame);
-      this.barToLocal.set(formingFrame.barIndex, frames.length - 1);
-    }
-    if (this._lastValidDom) {
-      this._recordDomForFrame(formingFrame, this._lastValidDom, false);
-    }
-    if (wasAtEnd) {
-      this.replayIndex = frames.length - 1;
-      this.rightEdgeIndex = this.replayIndex + margin;
-      this.rightMarginBars = margin;
-    }
-    this.requestDraw();
-    if (wasAtEnd) this.cb.onFrameChange?.(this.replayIndex, frames[this.replayIndex]);
-  }
-
-  /**
-   * Immediately commits newly closed 40-Range bars and opens the next forming bar
-   * so fast multi-bar moves never skip or jump on the chart.
-   */
-  appendLiveClosedFrames(closedFrames, formingFrame) {
-    if (!Array.isArray(closedFrames) || !closedFrames.length) {
-      if (formingFrame) this.updateLiveFormingFrame(formingFrame);
-      return;
-    }
-    if (!this.session) {
-      const all = [...closedFrames];
-      if (formingFrame) all.push(formingFrame);
-      this.session = { date: 'LIVE', frames: all, zones: {}, profiles: [], stopProfile: [], fills: [] };
-      this.barToLocal = new Map(all.map((f, i) => [f.barIndex, i]));
-      this.replayIndex = all.length - 1;
-      this.rightEdgeIndex = this.replayIndex + this.rightMarginBars;
-      this.autoY = true;
-      this.requestDraw();
-      return;
-    }
-
-    const frames = this.session.frames;
-    const prevLast = frames.length - 1;
-    const wasAtEnd = this.replayIndex >= prevLast && this.rightEdgeIndex >= prevLast - 1.5;
-    const margin = wasAtEnd
-      ? Math.max(0, Math.min(this.maxRightMarginBars, this.rightEdgeIndex - prevLast))
-      : this.rightMarginBars;
-    if (frames.length && frames[frames.length - 1].isForming) {
-      frames.pop();
-    }
-    for (const cf of closedFrames) {
-      const idx = frames.length;
-      frames.push(cf);
-      this.barToLocal.set(cf.barIndex, idx);
-      if (this._lastValidDom) {
-        this._recordDomForFrame(cf, this._lastValidDom, false);
-      }
-    }
-    if (formingFrame) {
-      const idx = frames.length;
-      frames.push(formingFrame);
-      this.barToLocal.set(formingFrame.barIndex, idx);
-      if (this._lastValidDom) {
-        this._recordDomForFrame(formingFrame, this._lastValidDom, false);
-      }
-    }
+  _syncLiveAggregatedView(wasAtEnd, margin) {
+    const built = this._buildAggregatedViewSession(this._rawSession, this.chartTimeframe);
+    this._rawIdxToAggIdx = built.rawToView;
+    this.session = built.session;
+    this._rebuildBarMaps(this._rawSession, built.session, built.rawToView);
+    this._cvdCache = null;
+    this._mtfCache = null;
+    this._mtfReplayCache = null;
+    this._indCache = null;
+    const frames = this.session?.frames || [];
     if (wasAtEnd && frames.length) {
       this.replayIndex = frames.length - 1;
       this.rightEdgeIndex = this.replayIndex + margin;
@@ -431,6 +679,113 @@ class BrainFootprintChart {
     }
     this.requestDraw();
     if (wasAtEnd && frames.length) this.cb.onFrameChange?.(this.replayIndex, frames[this.replayIndex]);
+  }
+
+  /**
+   * Updates or appends the live forming 40-Range Volumetric bar in real time without
+   * resetting the user's manual zoom/pan (follows the right edge if already at the end).
+   */
+  updateLiveFormingFrame(formingFrame) {
+    if (!formingFrame) return;
+    this._indCache = null;
+    if (!this._rawSession) {
+      const initSess = { date: 'LIVE', frames: [formingFrame], zones: {}, profiles: [], stopProfile: [], fills: [] };
+      this.setSession(initSess, { preservePosition: false });
+      return;
+    }
+    const viewFrames = this.session?.frames || [];
+    const prevLast = viewFrames.length - 1;
+    const wasAtEnd = prevLast < 0 || (this.replayIndex >= prevLast && this.rightEdgeIndex >= prevLast - 1.5);
+    const margin = wasAtEnd && prevLast >= 0
+      ? Math.max(0, Math.min(this.maxRightMarginBars, this.rightEdgeIndex - prevLast))
+      : this.rightMarginBars;
+
+    const rawFrames = this._rawSession.frames || (this._rawSession.frames = []);
+    const rawLastIdx = rawFrames.length - 1;
+    const rawLast = rawFrames[rawLastIdx];
+    if (rawLast && rawLast.isForming) {
+      rawFrames[rawLastIdx] = formingFrame;
+    } else {
+      rawFrames.push(formingFrame);
+    }
+    if (this._lastValidDom) {
+      this._recordDomForFrame(formingFrame, this._lastValidDom, false);
+    }
+
+    if (this.chartTimeframe !== '40R') {
+      this._syncLiveAggregatedView(wasAtEnd, margin);
+      return;
+    }
+
+    if (this.session !== this._rawSession) this.session = this._rawSession;
+    this.barToLocal.set(formingFrame.barIndex, rawFrames.length - 1);
+    if (wasAtEnd) {
+      this.replayIndex = rawFrames.length - 1;
+      this.rightEdgeIndex = this.replayIndex + margin;
+      this.rightMarginBars = margin;
+    }
+    this.requestDraw();
+    if (wasAtEnd) this.cb.onFrameChange?.(this.replayIndex, rawFrames[this.replayIndex]);
+  }
+
+  /**
+   * Immediately commits newly closed 40-Range bars and opens the next forming bar
+   * so fast multi-bar moves never skip or jump on the chart.
+   */
+  appendLiveClosedFrames(closedFrames, formingFrame) {
+    this._indCache = null;
+    if (!Array.isArray(closedFrames) || !closedFrames.length) {
+      if (formingFrame) this.updateLiveFormingFrame(formingFrame);
+      return;
+    }
+    if (!this._rawSession) {
+      const all = [...closedFrames];
+      if (formingFrame) all.push(formingFrame);
+      this.setSession({ date: 'LIVE', frames: all, zones: {}, profiles: [], stopProfile: [], fills: [] }, { preservePosition: false });
+      return;
+    }
+
+    const viewFrames = this.session?.frames || [];
+    const prevLast = viewFrames.length - 1;
+    const wasAtEnd = prevLast < 0 || (this.replayIndex >= prevLast && this.rightEdgeIndex >= prevLast - 1.5);
+    const margin = wasAtEnd && prevLast >= 0
+      ? Math.max(0, Math.min(this.maxRightMarginBars, this.rightEdgeIndex - prevLast))
+      : this.rightMarginBars;
+
+    const rawFrames = this._rawSession.frames || (this._rawSession.frames = []);
+    if (rawFrames.length && rawFrames[rawFrames.length - 1].isForming) {
+      rawFrames.pop();
+    }
+    for (const cf of closedFrames) {
+      const idx = rawFrames.length;
+      rawFrames.push(cf);
+      if (this.chartTimeframe === '40R') this.barToLocal.set(cf.barIndex, idx);
+      if (this._lastValidDom) {
+        this._recordDomForFrame(cf, this._lastValidDom, false);
+      }
+    }
+    if (formingFrame) {
+      const idx = rawFrames.length;
+      rawFrames.push(formingFrame);
+      if (this.chartTimeframe === '40R') this.barToLocal.set(formingFrame.barIndex, idx);
+      if (this._lastValidDom) {
+        this._recordDomForFrame(formingFrame, this._lastValidDom, false);
+      }
+    }
+
+    if (this.chartTimeframe !== '40R') {
+      this._syncLiveAggregatedView(wasAtEnd, margin);
+      return;
+    }
+
+    if (this.session !== this._rawSession) this.session = this._rawSession;
+    if (wasAtEnd && rawFrames.length) {
+      this.replayIndex = rawFrames.length - 1;
+      this.rightEdgeIndex = this.replayIndex + margin;
+      this.rightMarginBars = margin;
+    }
+    this.requestDraw();
+    if (wasAtEnd && rawFrames.length) this.cb.onFrameChange?.(this.replayIndex, rawFrames[this.replayIndex]);
   }
 
   setChartStyle(style) {
@@ -795,12 +1150,30 @@ class BrainFootprintChart {
     return ts != null ? `t:${ts}` : null;
   }
 
+  _domTimeKey(frame) {
+    const ts = frame?.bar?.[0];
+    return ts != null ? `t:${ts}` : null;
+  }
+
+  _getDomForFrame(frame) {
+    if (!frame) return null;
+    const bk = this._domBarKey(frame);
+    if (bk && this.domHistory.has(bk)) return this.domHistory.get(bk);
+    const tk = this._domTimeKey(frame);
+    if (tk && tk !== bk && this.domHistory.has(tk)) return this.domHistory.get(tk);
+    return null;
+  }
+
   _recordDomForFrame(frame, snap, overwrite = true) {
     const key = this._domBarKey(frame);
+    const tKey = this._domTimeKey(frame);
     if (!key || !snap) return key;
-    if (!overwrite && this.domHistory.has(key)) return key;
+    if (!overwrite && (this.domHistory.has(key) || (tKey && this.domHistory.has(tKey)))) return key;
     this.domHistory.set(key, snap);
-    if (this.domHistory.size > 600) {
+    if (tKey && tKey !== key) {
+      this.domHistory.set(tKey, snap);
+    }
+    while (this.domHistory.size > 1200) {
       const firstKey = this.domHistory.keys().next().value;
       this.domHistory.delete(firstKey);
     }
@@ -825,9 +1198,7 @@ class BrainFootprintChart {
         // Backfill any fast 40-Range bars that opened & closed between DOM packets
         if (prevValid && this.domHistory.size > 1) {
           for (let j = lastIdx - 1; j >= Math.max(0, lastIdx - 25); j--) {
-            const fk = this._domBarKey(frames[j]);
-            if (!fk) continue;
-            if (this.domHistory.has(fk)) break;
+            if (this._getDomForFrame(frames[j])) break;
             this._recordDomForFrame(frames[j], prevValid, false);
           }
         }
@@ -883,6 +1254,7 @@ class BrainFootprintChart {
   _hitSplitter(my) {
     const L = this._layout;
     if (!L) return null;
+    if (L.oscTotalH > 0 && Math.abs(my - L.oscTop) <= 5) return 'osc';
     if (L.cvdH > 0 && Math.abs(my - L.cvdTop) <= 5) return 'cvd';
     if (L.stripH > 0 && Math.abs(my - L.stripTop) <= 5) return 'strip';
     return null;
@@ -942,6 +1314,19 @@ class BrainFootprintChart {
           return;
         }
       }
+      if (this.avwapAnchorTargetUid && this.session?.frames?.length) {
+        const { plotLeft, plotRight, plotTop, plotBottom } = this._layout;
+        if (mx >= plotLeft && mx <= plotRight && my >= plotTop && my <= plotBottom) {
+          const frames = this.session.frames;
+          const idx = Math.max(0, Math.min(this.replayIndex, Math.round(this.rightEdgeIndex - (plotRight - mx) / Math.max(1, this.barWidth))));
+          const uid = this.avwapAnchorTargetUid;
+          this.avwapAnchorTargetUid = null;
+          c.style.cursor = 'crosshair';
+          this.cb.onAvwapAnchorPick?.(uid, idx, frames[idx]);
+          this.requestDraw();
+          return;
+        }
+      }
       const hdrBtn = this._hitHdrBtn(mx, my);
       if (hdrBtn) {
         if (hdrBtn.action === 'settings') this.cb.onOpenIndicatorSettings?.(hdrBtn.target);
@@ -949,6 +1334,12 @@ class BrainFootprintChart {
         return;
       }
       const split = this._hitSplitter(my);
+      if (split === 'osc') {
+        this.dragMode = 'resizeOsc';
+        this.dragStart = { y: my, h: this.oscPanelH, totalH: rect.height };
+        c.style.cursor = 'ns-resize';
+        return;
+      }
       if (split === 'cvd') {
         this.dragMode = 'resizeCvd';
         this.dragStart = { y: my, h: this.cvdPanelH, totalH: rect.height };
@@ -964,9 +1355,14 @@ class BrainFootprintChart {
       if (this.drawings?.handleMouseDown(mx, my, e)) {
         return;
       }
+      const inOsc = this._layout.oscTotalH > 0 && my >= this._layout.oscTop && my <= this._layout.oscTop + this._layout.oscTotalH;
       const inCvd = this._layout.cvdH > 0 && my >= this._layout.cvdTop && my <= this._layout.cvdTop + this._layout.cvdH;
       const axisLeft = this._layout.priceAxisLeft ?? this._layout.plotRight;
-      if (inCvd && mx >= axisLeft) {
+      if (inOsc) {
+        this.dragMode = 'oscPan';
+        this.dragStart = { x: mx, y: my, rightEdge: this.rightEdgeIndex };
+        c.style.cursor = 'grabbing';
+      } else if (inCvd && mx >= axisLeft) {
         this.dragMode = 'cvdYscale';
         this.cvdAutoY = false;
         this.dragStart = { y: my, yMin: this.cvdYMin, yMax: this.cvdYMax };
@@ -993,7 +1389,19 @@ class BrainFootprintChart {
       const my = e.clientY - rect.top;
 
       if (this.dragMode && this._layout) {
-        if (this.dragMode === 'resizeCvd') {
+        if (this.dragMode === 'resizeOsc') {
+          const dy = my - this.dragStart.y;
+          const maxH = Math.max(84, Math.round(this.dragStart.totalH * 0.42));
+          this.oscPanelH = Math.max(64, Math.min(maxH, Math.round(this.dragStart.h - dy)));
+          localStorage.setItem('ofb_oscPanelH', String(this.oscPanelH));
+          this.requestDraw();
+        } else if (this.dragMode === 'oscPan') {
+          const dx = mx - this.dragStart.x;
+          const nextRight = this.dragStart.rightEdge - dx / this.barWidth;
+          this.rightEdgeIndex = Math.max(0, Math.min(this.replayIndex + this.maxRightMarginBars, nextRight));
+          this._syncRightMargin();
+          this.requestDraw();
+        } else if (this.dragMode === 'resizeCvd') {
           const dy = my - this.dragStart.y;
           const maxH = Math.max(120, Math.round(this.dragStart.totalH * 0.48));
           this.cvdPanelH = Math.max(70, Math.min(maxH, Math.round(this.dragStart.h - dy)));
@@ -1065,6 +1473,7 @@ class BrainFootprintChart {
         const split = this._hitSplitter(my);
         this.hoverSplitter = split;
         if (this.replayCutMode) c.style.cursor = 'col-resize';
+        else if (this.avwapAnchorTargetUid) c.style.cursor = 'cell';
         else if (this._hitHdrBtn(mx, my)) c.style.cursor = 'pointer';
         else if (split || (this._layout && mx >= (this._layout.priceAxisLeft ?? this._layout.plotRight))) c.style.cursor = 'ns-resize';
         else if (drMove?.cursor) c.style.cursor = drMove.cursor;
@@ -1104,6 +1513,20 @@ class BrainFootprintChart {
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
       const axisLeft = this._layout.priceAxisLeft ?? this._layout.plotRight;
       const inCvd = this._layout.cvdH > 0 && my >= this._layout.cvdTop && my <= this._layout.cvdTop + this._layout.cvdH;
+
+      // Trackpad two-finger horizontal swipe or Shift+Wheel -> smooth horizontal pan
+      const absX = Math.abs(e.deltaX || 0);
+      const absY = Math.abs(e.deltaY || 0);
+      const isHorizPan = !e.ctrlKey && mx < axisLeft && (e.shiftKey || (absX > 0 && absX > absY * 1.15));
+      if (isHorizPan) {
+        const deltaPx = absX >= absY ? (e.deltaX || 0) : (e.deltaY || 0);
+        const shiftBars = deltaPx / Math.max(4, this.barWidth);
+        const nextRight = this.rightEdgeIndex + shiftBars;
+        this.rightEdgeIndex = Math.max(0, Math.min(this.replayIndex + this.maxRightMarginBars, nextRight));
+        this._syncRightMargin();
+        this.requestDraw();
+        return;
+      }
 
       if (inCvd && mx >= axisLeft) {
         this.cvdAutoY = false;
@@ -1423,6 +1846,10 @@ class BrainFootprintChart {
     const hasDom = Boolean(this.layers.dom && this.dom && ((this.dom.bids?.length || 0) + (this.dom.asks?.length || 0) > 0));
     const domW = hasDom ? Math.max(44, Math.min(220, Number(this.visualOpts.domMaxWidthPx) || 76)) : 0;
     const timeAxisH = 22;
+    const activeIdxPre = Math.min(this.replayIndex, Math.max(0, Math.floor(this.rightEdgeIndex)));
+    const indState = this._getIndicatorsData(activeIdxPre);
+    const oscCount = indState?.subpanes?.length || 0;
+    const oscTotalH = oscCount > 0 ? Math.min(Math.round(H * 0.42), Math.max(64 * Math.min(oscCount, 2), this.oscPanelH || 110)) : 0;
     const cvdH = this.layers.cvdPanel ? Math.max(70, Math.min(Math.round(H * 0.48), this.cvdPanelH || 150)) : 0;
     const stripH = this.layers.strip ? Math.max(44, Math.min(150, this.stripPanelH || 68)) : 0;
     const footerH = (this.layers.deltaFooter !== false && this.barWidth >= 34) ? 28 : 0; // Delta/Vol footer row under footprint bars
@@ -1431,10 +1858,11 @@ class BrainFootprintChart {
     const priceAxisLeft = W - priceAxisW;
     const plotW = Math.max(80, plotRight - plotLeft);
     const plotTop = 10;
-    const plotBottom = Math.max(100, H - timeAxisH - cvdH - stripH - footerH);
+    const plotBottom = Math.max(96, H - timeAxisH - oscTotalH - cvdH - stripH - footerH);
     const plotH = plotBottom - plotTop;
     const stripTop = plotBottom + footerH;
     const cvdTop = stripTop + stripH;
+    const oscTop = cvdTop + cvdH;
 
     // Determine visible bar index range
     const visibleCount = Math.ceil(plotW / this.barWidth) + 2;
@@ -1463,7 +1891,8 @@ class BrainFootprintChart {
     const pOf = y => yMax - ((y - plotTop) / plotH) * ySpan;
     const inRange = p => p >= yMin && p <= yMax;
 
-    this._layout = { W, H, plotLeft, plotRight, priceAxisLeft, domW, plotW, plotTop, plotBottom, plotH, timeAxisH, stripH, stripTop, footerH, cvdH, cvdTop, firstIdx, lastIdx, hdrBtns: [] };
+    this._layout = { W, H, plotLeft, plotRight, priceAxisLeft, domW, plotW, plotTop, plotBottom, plotH, timeAxisH, stripH, stripTop, footerH, cvdH, cvdTop, oscTotalH, oscTop, oscCount, firstIdx, lastIdx, hdrBtns: [] };
+    this._oscAxisRanges = [];
     const cvdState = (this.layers.cvdPanel || this.layers.cvdPriceDots) ? this._computeCvdDivergence(frames) : null;
 
     // 1. Background Grid & Right Price Axis
@@ -1631,39 +2060,10 @@ class BrainFootprintChart {
       }
     }
 
-    // 4. Session Volume & Delta Profile Histogram (crisp NT8 left-rail rendering)
-    if (this.layers.volumeProfile || this.layers.deltaProfile) {
-      const profList = [];
-      if (this.session.profile?.rows?.length) profList.push(this.session.profile);
-      if (Array.isArray(this.session.profiles)) profList.push(...this.session.profiles);
-      for (const prof of profList) {
-        if (!prof?.rows?.length) continue;
-        const ps = this._lx(prof.startBar);
-        const pe = prof.endBar >= 0 ? this._lx(prof.endBar) : activeIdx;
-        if (ps > lastIdx || (pe >= 0 && pe < firstIdx)) continue;
-        let maxV = 1;
-        for (const r of prof.rows) if (r[1] > maxV) maxV = r[1];
-        const profW = Math.min(76, plotW * 0.14);
-        const tickPx = Math.max(1.8, Math.abs(yOf(0) - yOf(0.25)));
-        for (const [px, vol, delta] of prof.rows) {
-          if (!inRange(px)) continue;
-          const bw = (vol / maxV) * profW;
-          const yy = yOf(px);
-          const isPoc = prof.poc != null && Math.abs(px - prof.poc) < 0.13;
-          const inside = prof.val != null && prof.vah != null && px >= prof.val && px <= prof.vah;
-          if (this.layers.volumeProfile) {
-            ctx.fillStyle = isPoc
-              ? 'rgba(255, 207, 91, 0.72)'
-              : inside ? 'rgba(92, 155, 220, 0.42)' : 'rgba(108, 127, 153, 0.26)';
-            ctx.fillRect(plotLeft, yy - tickPx / 2, bw, Math.max(1.5, tickPx));
-          }
-          if (this.layers.deltaProfile && delta != null && delta !== 0 && (!isPoc || !this.layers.volumeProfile)) {
-            const dw = Math.min(bw, (Math.abs(delta) / maxV) * profW);
-            ctx.fillStyle = delta > 0 ? 'rgba(73, 203, 162, 0.52)' : 'rgba(233, 108, 115, 0.52)';
-            ctx.fillRect(plotLeft, yy - tickPx / 2, dw, Math.max(1.5, tickPx));
-          }
-        }
-      }
+    // 4. Concurrent Multi-Timeframe Volume & Delta Profiles (Dual-Zone: Inline Period-Anchored + Right-Rail Composite Dock)
+    const wantMtfProfiles = this.mtfProfileOpts.enabled && (this.layers.profiles || this.layers.volumeProfile || this.layers.deltaProfile);
+    if (wantMtfProfiles) {
+      this._drawMultiTfProfiles(ctx, frames, firstIdx, lastIdx, activeIdx, plotLeft, plotRight, plotTop, plotBottom, plotW, xOf, yOf, inRange, pxPerTickMain);
     }
 
     // 5. Engine Zone Bands (behind candles when RenderBehindCandles is true)
@@ -1672,8 +2072,8 @@ class BrainFootprintChart {
       this._drawZones(ctx, this.session.zones, firstIdx, lastIdx, activeIdx, firstGlobalBar, activeGlobalBar, plotLeft, plotRight, xOf, yOf, inRange);
     }
 
-    // 6. Virgin POCs & Developing POC / VAH / VAL / VWAP
-    if (this.layers.virginPocs) {
+    // 6. Legacy Session Virgin POCs (drawn when MTF vPOCs are disabled or absent)
+    if (this.layers.virginPocs && (!this.mtfProfileOpts.enabled || !this.mtfProfileOpts.showVpoc)) {
       for (const p of this.session.zones?.pocs || []) {
         const s = this._lx(p.startBar);
         const e = p.endBar >= 0 ? this._lx(p.endBar) : -1;
@@ -1687,7 +2087,7 @@ class BrainFootprintChart {
         ctx.beginPath(); ctx.moveTo(x0, yOf(p.price)); ctx.lineTo(x1, yOf(p.price)); ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = p.isVirgin ? '#ffd166' : '#7b8aa0';
-        ctx.font = '10px Cascadia Mono, Consolas, monospace';
+        ctx.font = `10px ${this.theme.fontMono}`;
         ctx.textAlign = 'left';
         ctx.fillText('POC ' + Number(p.price).toFixed(2), x0 + 3, yOf(p.price) - 6);
         if (p.isVirgin && !p.isFilled) {
@@ -1764,6 +2164,11 @@ class BrainFootprintChart {
           }
         }
       }
+    }
+
+    // 8b. Custom Indicators Under-Candle Overlays (FVG, OB, Session Ranges, VWAP Bands, AVWAP, MA Ribbon, SuperTrend)
+    if (!hideHeavy && indState && indState.overlays.length) {
+      this._drawIndicatorOverlaysUnder(ctx, indState, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange);
     }
 
     // 9. Candles OR Volumetric Footprint Clusters (+ Volume Heatmap in all zoom levels)
@@ -2167,6 +2572,16 @@ class BrainFootprintChart {
       this._drawCustomSignals(ctx, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange, signalStacker);
     }
 
+    // 11c2. AI Research Highlighted Bars & Signals
+    if (this.researchHighlights && this.researchHighlights.length) {
+      this._drawResearchHighlights(ctx, frames, firstIdx, lastIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange);
+    }
+
+    // 11c3. Custom Indicators Foreground Signals (Big Prints, Zero-Print Edge, Liq Sweeps, Squeeze Dots/Fire, SuperTrend Flips, AVWAP Anchor)
+    if (!hideHeavy && indState && indState.overlays.length) {
+      this._drawIndicatorOverlaysOver(ctx, indState, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange, signalStacker);
+    }
+
     // 11d. User Chart Drawings (TradingView / NT8 Interactive Drawing Suite)
     if (this.layers.drawings && this.drawings) {
       this.drawings.render(ctx, this._layout, { xOf, yOf, pOf, inRange, yMin, yMax, ySpan });
@@ -2209,6 +2624,36 @@ class BrainFootprintChart {
       ctx.restore();
     }
 
+    // 11g. Click-on-Chart Anchored VWAP Anchor Guide
+    if (this.avwapAnchorTargetUid && this.hoverX != null && this.hoverX >= plotLeft && this.hoverX <= plotRight) {
+      const pickIdx = Math.max(0, Math.min(this.replayIndex, Math.round(this.rightEdgeIndex - (plotRight - this.hoverX) / Math.max(1, this.barWidth))));
+      const pickX = xOf(pickIdx);
+      ctx.save();
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(pickX, plotTop);
+      ctx.lineTo(pickX, plotBottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const pickFrame = frames[pickIdx];
+      const pickTxt = `Anchor AVWAP @ ${pickFrame ? this.fmtTime(pickFrame.bar[0]) : '#' + pickIdx}`;
+      ctx.font = `600 11px ${this.theme.fontMono}`;
+      const bw = ctx.measureText(pickTxt).width + 16;
+      const bx = Math.max(plotLeft + 6, Math.min(plotRight - bw - 6, pickX - bw / 2));
+      const by = plotTop + 14;
+      ctx.fillStyle = '#7e22ce';
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, 22, 4);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(pickTxt, bx + bw / 2, by + 11);
+      ctx.restore();
+    }
+
     ctx.restore(); // End price plot clip
 
     // 12. Footprint Delta / Volume Footer Row (when zoomed in)
@@ -2224,6 +2669,11 @@ class BrainFootprintChart {
     // 13a. CVDDivergencePro Lower Sub-Panel (CVD Candlesticks + Divergence Lines & Labels)
     if (this.layers.cvdPanel && cvdH > 0 && cvdState) {
       this._drawCvdPanel(ctx, frames, cvdState, firstIdx, lastIdx, activeIdx, xOf, plotLeft, plotRight, priceAxisLeft, priceAxisW, cvdTop, cvdH);
+    }
+
+    // 13a2. Custom Indicator Oscillator Sub-Panes (RSI, MACD, ATR & Relative Volume)
+    if (oscTotalH > 0 && indState?.subpanes?.length) {
+      this._drawOscillatorSubpanes(ctx, frames, indState, firstIdx, lastIdx, activeIdx, xOf, plotLeft, plotRight, priceAxisLeft, priceAxisW, oscTop, oscTotalH);
     }
 
     // 13b. Live Level 2 DOM Ladder (between plotRight and priceAxisLeft)
@@ -2261,10 +2711,11 @@ class BrainFootprintChart {
       }
     }
 
-    // 15. Crosshair, Synchronized Price/CVD Axis Tags & Hover Candle Delta Tooltip
+    // 15. Crosshair, Synchronized Price/CVD/Oscillator Axis Tags & Hover Candle Delta Tooltip
     const inMainPlot = this.hoverY != null && this.hoverY >= plotTop && this.hoverY < plotBottom;
     const inCvdPlot = cvdH > 0 && this.hoverY != null && this.hoverY >= cvdTop && this.hoverY <= cvdTop + cvdH;
-    if (this.hoverX != null && this.hoverY != null && this.hoverX < priceAxisLeft && (inMainPlot || inCvdPlot)) {
+    const inOscPlot = oscTotalH > 0 && this.hoverY != null && this.hoverY >= oscTop && this.hoverY <= oscTop + oscTotalH;
+    if (this.hoverX != null && this.hoverY != null && this.hoverX < priceAxisLeft && (inMainPlot || inCvdPlot || inOscPlot)) {
       ctx.save();
       ctx.strokeStyle = this.theme.crosshair || 'rgba(149, 152, 161, 0.42)';
       ctx.setLineDash([4, 4]);
@@ -2277,7 +2728,7 @@ class BrainFootprintChart {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Price or CVD pill tag on right axis
+      // Price, CVD, or Oscillator pill tag on right axis
       ctx.fillStyle = this.theme.tagBg || '#2a2e39';
       ctx.beginPath();
       ctx.roundRect(priceAxisLeft + 3, this.hoverY - 10, priceAxisW - 6, 20, 9);
@@ -2286,7 +2737,13 @@ class BrainFootprintChart {
       ctx.font = `600 10.5px ${this.theme.fontMono}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      if (inCvdPlot && this._cvdYRange) {
+      if (inOscPlot && this._oscAxisRanges?.length) {
+        const hitPane = this._oscAxisRanges.find(r => this.hoverY >= r.top && this.hoverY <= r.bottom);
+        if (hitPane) {
+          const v = hitPane.maxVal - ((this.hoverY - hitPane.top) / Math.max(1, hitPane.bottom - hitPane.top)) * (hitPane.maxVal - hitPane.minVal);
+          ctx.fillText(v.toFixed(hitPane.decimals ?? 1), priceAxisLeft + priceAxisW / 2, this.hoverY + 0.5);
+        }
+      } else if (inCvdPlot && this._cvdYRange) {
         const { minVal, maxVal, top: cTop, bottom: cBot } = this._cvdYRange;
         const cvdHoverVal = maxVal - ((this.hoverY - cTop) / Math.max(1, cBot - cTop)) * (maxVal - minVal);
         ctx.fillText(String(Math.round(cvdHoverVal)), priceAxisLeft + priceAxisW / 2, this.hoverY + 0.5);
@@ -2308,7 +2765,7 @@ class BrainFootprintChart {
         ctx.textAlign = 'center';
         ctx.fillText(tStr, this.hoverX, H - timeAxisH / 2);
 
-        // Hover Candle Delta + CVD readout near crosshair
+        // Hover Candle Delta + CVD + Speed of Tape Drive & Active Signals readout
         const barDelta = Number(hf.bar[6] ?? hf.delta ?? 0);
         const barVol = Number(hf.bar[5] || 0);
         const hi = this.hoverLocalIdx;
@@ -2319,10 +2776,35 @@ class BrainFootprintChart {
           ? `CVD O:${Math.round(cvdState.o[hi])} H:${Math.round(cvdState.h[hi])} L:${Math.round(cvdState.l[hi])} C:${Math.round(cvdState.c[hi])} (${cvdDiff >= 0 ? '+' : ''}${cvdDiff})`
           : `C:${Number(hf.bar[4]).toFixed(2)}`;
 
+        const tapeDrive = hf.tapeFast ? this._classifyTapeDrive(hf) : null;
+        const tapeLabel = tapeDrive ? `${tapeDrive.label} ${(Number(hf.tapeRatio) || 1.8).toFixed(1)}×` : '';
+        const sigTags = [];
+        if (hf.agreement) sigTags.push('★ AGR');
+        if (hf.bos) sigTags.push(hf.bos.kind || 'BOS');
+        if (hf.reaction) sigTags.push(hf.reaction.isStar ? '★ RXN' : 'RXN');
+        if (hf.stopRun) sigTags.push('STOP');
+        if (hf.retest50) sigTags.push('50%');
+        if (hf.heavyAbs) sigTags.push('ABS');
+        if (hf.effort) sigTags.push('EFF');
+        const sigStr = sigTags.length ? sigTags.slice(0, 4).join(' · ') : '';
+        const hasLine3 = Boolean(tapeLabel || sigStr);
+
         ctx.font = `600 10.5px ${this.theme.fontMono}`;
-        const boxW = Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) + 20;
-        const boxH = 38;
-        const bx = (this.hoverX + 14 + boxW > plotRight) ? Math.max(plotLeft + 4, this.hoverX - boxW - 14) : this.hoverX + 14;
+        const w1 = ctx.measureText(line1).width;
+        ctx.font = `500 10px ${this.theme.fontMono}`;
+        const w2 = ctx.measureText(line2).width;
+        let w3 = 0;
+        if (hasLine3) {
+          ctx.font = `600 9.5px ${this.theme.fontMono}`;
+          const tPart = tapeLabel ? (ctx.measureText(tapeLabel).width + 11) : 0;
+          const sPart = sigStr ? ctx.measureText(sigStr).width : 0;
+          const sepPart = (tapeLabel && sigStr) ? ctx.measureText(' · ').width : 0;
+          w3 = tPart + sepPart + sPart;
+        }
+        const boxW = Math.min(Math.max(120, Math.max(w1, w2, w3) + 20), Math.max(140, plotRight - plotLeft - 8));
+        const boxH = hasLine3 ? 54 : 38;
+        let bx = (this.hoverX + 14 + boxW > plotRight - 4) ? (this.hoverX - boxW - 14) : (this.hoverX + 14);
+        bx = Math.max(plotLeft + 4, Math.min(plotRight - boxW - 4, bx));
         const by = Math.max(plotTop + 6, Math.min(H - timeAxisH - boxH - 6, this.hoverY - boxH - 10));
 
         ctx.fillStyle = this.theme.tooltipBg || 'rgba(15, 21, 46, 0.92)';
@@ -2336,11 +2818,37 @@ class BrainFootprintChart {
 
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
+        ctx.font = `600 10.5px ${this.theme.fontMono}`;
         ctx.fillStyle = barDelta >= 0 ? this.theme.bull : this.theme.bear;
         ctx.fillText(line1, bx + 10, by + 6);
         ctx.fillStyle = '#d8e2f8';
         ctx.font = `500 10px ${this.theme.fontMono}`;
         ctx.fillText(line2, bx + 10, by + 21);
+
+        if (hasLine3) {
+          let tx = bx + 10;
+          const ty = by + 36;
+          ctx.font = `600 9.5px ${this.theme.fontMono}`;
+          if (tapeDrive) {
+            ctx.fillStyle = `rgb(${tapeDrive.rgb})`;
+            ctx.beginPath();
+            ctx.arc(tx + 3.5, ty + 5, 3, 0, Math.PI * 2);
+            ctx.fill();
+            tx += 10;
+            ctx.fillStyle = `rgb(${tapeDrive.coreRgb || tapeDrive.rgb})`;
+            ctx.fillText(tapeLabel, tx, ty);
+            tx += ctx.measureText(tapeLabel).width;
+            if (sigStr) {
+              ctx.fillStyle = 'rgba(203, 213, 225, 0.55)';
+              ctx.fillText(' · ', tx, ty);
+              tx += ctx.measureText(' · ').width;
+            }
+          }
+          if (sigStr) {
+            ctx.fillStyle = '#f8fafc';
+            ctx.fillText(sigStr, tx, ty);
+          }
+        }
       }
       ctx.restore();
     }
@@ -2534,21 +3042,28 @@ class BrainFootprintChart {
     const refClose = frames[Math.min(this.replayIndex, frames.length - 1)]?.bar?.[4] || 0;
     const maxDistPx = (Math.max(20, Number(this.visualOpts.heatmapRangeTicks) || 220)) * 0.25;
 
+    const showImbStrip = domW >= 34 && (plotBottom - plotTop) > 48;
+    const minBarY = showImbStrip ? (plotTop + 21) : (plotTop + 1);
+
     const visAsks = [];
+    let totalVisAsk = 0;
     for (const [px, v] of rawAsks) {
       if (!(v > 0) || !inRange(px)) continue;
       if (refClose > 0 && Math.abs(px - refClose) > maxDistPx) continue;
       const yy = yOf(px);
-      if (yy < plotTop + 1 || yy > plotBottom - 1) continue;
+      if (yy < minBarY || yy > plotBottom - 1) continue;
       visAsks.push([px, v, yy]);
+      totalVisAsk += v;
     }
     const visBids = [];
+    let totalVisBid = 0;
     for (const [px, v] of rawBids) {
       if (!(v > 0) || !inRange(px)) continue;
       if (refClose > 0 && Math.abs(px - refClose) > maxDistPx) continue;
       const yy = yOf(px);
-      if (yy < plotTop + 1 || yy > plotBottom - 1) continue;
+      if (yy < minBarY || yy > plotBottom - 1) continue;
       visBids.push([px, v, yy]);
+      totalVisBid += v;
     }
     if (!visAsks.length && !visBids.length) return;
 
@@ -2563,6 +3078,9 @@ class BrainFootprintChart {
 
     ctx.save();
 
+    const bRgb = this.theme.bullRgb || '16, 185, 129';
+    const sRgb = this.theme.bearRgb || '244, 63, 94';
+
     const upTgt = Number(this.dom?.upTarget) || 0;
     const dnTgt = Number(this.dom?.downTarget) || 0;
     const labelCands = [];
@@ -2573,8 +3091,6 @@ class BrainFootprintChart {
         if (this.visualOpts.performanceMode && !isWall && norm < 0.25) continue;
         const bw = 4 + norm * (domW - 8);
         const bh = isWall ? wallH : thinH;
-        const bRgb = this.theme.bullRgb || '16, 185, 129';
-        const sRgb = this.theme.bearRgb || '244, 63, 94';
         ctx.fillStyle = isBid
           ? (isWall ? `rgba(${bRgb}, 0.88)` : (norm >= 0.35 ? `rgba(${bRgb}, 0.54)` : `rgba(${bRgb}, 0.26)`))
           : (isWall ? `rgba(${sRgb}, 0.88)` : (norm >= 0.35 ? `rgba(${sRgb}, 0.54)` : `rgba(${sRgb}, 0.26)`));
@@ -2626,6 +3142,61 @@ class BrainFootprintChart {
           : (c.isBid ? bullLbl : bearLbl);
         ctx.fillText(String(c.v), domRight - 3, c.yy);
       }
+    }
+
+    // Translucent Top Book Imbalance Gauge & Spread Strip
+    const totalVis = totalVisBid + totalVisAsk;
+    if (showImbStrip && totalVis > 0) {
+      let bestBid = -Infinity;
+      let bestAsk = Infinity;
+      for (const [px, v] of rawBids) if (v > 0 && px > bestBid) bestBid = px;
+      for (const [px, v] of rawAsks) if (v > 0 && px < bestAsk) bestAsk = px;
+      const spreadTks = (Number.isFinite(bestBid) && Number.isFinite(bestAsk) && bestAsk >= bestBid)
+        ? Math.max(0, Math.round((bestAsk - bestBid) / 0.25))
+        : null;
+      const bidPct = Math.round((totalVisBid / totalVis) * 100);
+      const askPct = 100 - bidPct;
+      const sx = domLeft + 2;
+      const sy = plotTop + 2;
+      const sw = Math.max(24, domW - 4);
+      const sh = 16;
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(7, 11, 22, 0.62)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.roundRect(sx, sy, sw, sh, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // Proportional Bid / Ask liquidity split bar at bottom of strip
+      const barX = sx + 3;
+      const barY = sy + sh - 4;
+      const barW = Math.max(4, sw - 6);
+      const bidW = Math.round((barW * bidPct) / 100);
+      ctx.fillStyle = `rgba(${bRgb}, 0.88)`;
+      ctx.fillRect(barX, barY, bidW, 2.2);
+      ctx.fillStyle = `rgba(${sRgb}, 0.88)`;
+      ctx.fillRect(barX + bidW, barY, Math.max(0, barW - bidW), 2.2);
+
+      // Compact percentage & spread readout
+      ctx.font = `700 8.5px ${this.theme.fontMono || 'Cascadia Mono, Consolas, monospace'}`;
+      ctx.textBaseline = 'middle';
+      const txtY = sy + 6.5;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = bullLbl;
+      ctx.fillText(`${bidPct}%`, sx + 4, txtY);
+
+      if (sw >= 66 && spreadTks != null && spreadTks <= 40) {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
+        ctx.fillText(`${spreadTks}t`, sx + sw * 0.5, txtY);
+      }
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = bearLbl;
+      ctx.fillText(`${askPct}%`, sx + sw - 4, txtY);
     }
     ctx.restore();
   }
@@ -2961,15 +3532,13 @@ class BrainFootprintChart {
     // Look back up to 60 bars before firstIdx so panning preserves seamless carry-forward continuity
     let carrySnap = null;
     for (let p = firstIdx - 1; p >= Math.max(0, firstIdx - 60); p--) {
-      const pk = this._domBarKey(frames[p]);
-      const ps = pk ? this.domHistory.get(pk) : null;
+      const ps = this._getDomForFrame(frames[p]);
       if (ps) { carrySnap = ps; break; }
     }
 
     for (let i = firstIdx; i <= lastIdx; i++) {
       if (i === activeIdx) continue;
-      const bk = this._domBarKey(frames[i]);
-      const exactSnap = bk ? this.domHistory.get(bk) : null;
+      const exactSnap = this._getDomForFrame(frames[i]);
       if (exactSnap) carrySnap = exactSnap;
       const snap = exactSnap || carrySnap;
       if (!snap) continue;
@@ -4695,6 +5264,1268 @@ class BrainFootprintChart {
     ctx.textBaseline = 'middle';
     ctx.fillText(String(text), x + 1.2, y + 0.4);
     ctx.restore();
+  }
+
+  setResearchHighlights(items = []) {
+    this.researchHighlights = Array.isArray(items) ? items.slice(0, 40) : [];
+    this.requestDraw();
+  }
+
+  clearResearchHighlights() {
+    this.researchHighlights = [];
+    this.requestDraw();
+  }
+
+  _drawResearchHighlights(ctx, frames, firstIdx, lastIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange) {
+    const curDate = this.session?.date || '';
+    const bw = Math.max(8, this.barWidth);
+    const placedTop = [];
+    ctx.save();
+    for (const h of this.researchHighlights) {
+      if (h.date && curDate && h.date !== curDate) continue;
+      let idx = Number.isFinite(Number(h.localIndex)) ? Number(h.localIndex) : -1;
+      if ((idx < 0 || idx >= frames.length) && h.barIndex != null && this.barToLocal?.has(h.barIndex)) {
+        idx = this.barToLocal.get(h.barIndex);
+      }
+      if (idx < firstIdx || idx > lastIdx || !frames[idx]) continue;
+      const frame = frames[idx];
+      const cx = xOf(idx);
+      if (cx < plotLeft - bw || cx > plotRight + bw) continue;
+
+      const accent = h.side > 0 ? '#38bdf8' : h.side < 0 ? '#f472b6' : '#a78bfa';
+      const bandW = Math.max(10, bw * 0.86);
+
+      // Luminous vertical highlight column
+      const grad = ctx.createLinearGradient(0, plotTop, 0, plotBottom);
+      grad.addColorStop(0, this._hexWithAlpha(accent, 0.24));
+      grad.addColorStop(0.5, this._hexWithAlpha(accent, 0.08));
+      grad.addColorStop(1, this._hexWithAlpha(accent, 0.20));
+      ctx.fillStyle = grad;
+      ctx.fillRect(cx - bandW / 2, plotTop, bandW, plotBottom - plotTop);
+
+      // Subtle dashed centerline
+      ctx.strokeStyle = this._hexWithAlpha(accent, 0.65);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(cx, plotTop + 18);
+      ctx.lineTo(cx, plotBottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Glowing diamond marker at bar high/low or target price
+      const price = Number(h.price) || (h.side > 0 ? frame.bar[3] : frame.bar[2]);
+      if (inRange(price)) {
+        const py = yOf(price);
+        ctx.fillStyle = accent;
+        ctx.strokeStyle = '#070b1a';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(cx, py - 6.5);
+        ctx.lineTo(cx + 6.5, py);
+        ctx.lineTo(cx, py + 6.5);
+        ctx.lineTo(cx - 6.5, py);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Non-overlapping top callout badge
+      const label = `AI · ${String(h.label || `#${idx}`).slice(0, 24)}`;
+      ctx.font = `700 10px ${this.theme.fontMono}`;
+      const lw = ctx.measureText(label).width + 12;
+      let ly = plotTop + 14;
+      for (let tier = 0; tier < 4; tier++) {
+        const clash = placedTop.some(p => Math.abs(p.y - ly) < 16 && !(cx + lw / 2 < p.x - p.w / 2 - 4 || cx - lw / 2 > p.x + p.w / 2 + 4));
+        if (!clash) break;
+        ly += 18;
+      }
+      const clampedX = Math.max(plotLeft + lw / 2 + 4, Math.min(plotRight - lw / 2 - 4, cx));
+      placedTop.push({ x: clampedX, y: ly, w: lw });
+
+      ctx.fillStyle = 'rgba(10, 15, 32, 0.92)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(clampedX - lw / 2, ly - 8, lw, 16, 4);
+      else ctx.rect(clampedX - lw / 2, ly - 8, lw, 16);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, clampedX, ly + 0.5);
+    }
+    ctx.restore();
+  }
+
+  _groupProfileRows(rows, groupTicks) {
+    if (!rows?.length) return [];
+    const g = Math.max(1, Math.round(groupTicks || 1));
+    if (g === 1) return rows;
+    const buckets = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      const [px, vol, delta] = rows[i];
+      const tk = Math.round(px * 4);
+      const gk = Math.floor(tk / g) * g;
+      let b = buckets.get(gk);
+      if (!b) { b = [gk / 4, 0, 0]; buckets.set(gk, b); }
+      b[1] += vol || 0;
+      b[2] += delta || 0;
+    }
+    return Array.from(buckets.values()).sort((a, b) => a[0] - b[0]);
+  }
+
+  _drawMultiTfProfiles(ctx, frames, firstIdx, lastIdx, activeIdx, plotLeft, plotRight, plotTop, plotBottom, plotW, xOf, yOf, inRange, pxPerTickMain) {
+    const opts = this.mtfProfileOpts;
+    const showVol = Boolean(this.layers.volumeProfile && opts.showVolume);
+    const showDel = Boolean(this.layers.deltaProfile && opts.showDelta);
+    const showPoc = Boolean(this.layers.pocs && opts.showPoc);
+    const showVa = Boolean(this.layers.devValueArea && opts.showVa);
+    const showVpoc = Boolean(this.layers.virginPocs && opts.showVpoc);
+    if (!showVol && !showDel && !showPoc && !showVa && !showVpoc) return;
+
+    const data = this._getMtfData(activeIdx);
+    const profiles = data.profiles || [];
+    const vpocs = data.vpocs || [];
+    if (!profiles.length && !vpocs.length) return;
+
+    const enabledTfs = opts.timeframes || {};
+    const splitMode = opts.sessionSplitMode || 'eth_rth';
+    const isTfVisible = tf => {
+      if (!enabledTfs[tf]) return false;
+      if (splitMode === 'full' && (tf === 'ETH' || tf === 'RTH')) return false;
+      return true;
+    };
+
+    const opacity = Math.max(0.15, Math.min(1, Number(opts.opacity) || 0.78));
+    const groupTicks = opts.tickGroup > 0
+      ? opts.tickGroup
+      : Math.max(1, Math.ceil(2.6 / Math.max(0.1, pxPerTickMain)));
+    const rowH = Math.max(1.6, pxPerTickMain * groupTicks - 0.5);
+
+    const sessionProfs = profiles.filter(p => p.tf === 'SESSION' && isTfVisible('SESSION'));
+    const activeSessionProf = sessionProfs.length ? sessionProfs[sessionProfs.length - 1] : null;
+    const railW = activeSessionProf ? Math.min(Number(opts.rightRailWidthPx) || 74, Math.max(44, plotW * 0.14)) : 0;
+    const inlineRightBound = plotRight - (railW > 0 ? railW + 8 : 4);
+
+    // Collect right-side level labels for vertical collision avoidance
+    const rightLabels = [];
+    const inlineHeaderPlaced = [];
+
+    // 1. Inline period-anchored profiles (4h -> ETH -> RTH -> 1h -> 30m -> 15m)
+    const inlineProfs = profiles
+      .filter(p => p.tf !== 'SESSION' && isTfVisible(p.tf))
+      .sort((a, b) => (this.mtfPalette[a.tf]?.z ?? 9) - (this.mtfPalette[b.tf]?.z ?? 9));
+
+    ctx.save();
+    for (const p of inlineProfs) {
+      const sLoc = this._lx(p.startBar);
+      const eLoc = p.endBar >= 0 ? this._lx(p.endBar) : activeIdx;
+      const startI = sLoc >= 0 ? sLoc : 0;
+      const endI = eLoc >= 0 ? Math.min(activeIdx, eLoc) : activeIdx;
+      if (startI > lastIdx || endI < firstIdx) continue;
+
+      const pal = this.mtfPalette[p.tf] || this.mtfPalette['1h'];
+      const originX = Math.max(plotLeft, xOf(Math.max(firstIdx, startI)) - this.barWidth * 0.45);
+      const rawEndX = xOf(Math.min(lastIdx, endI)) + this.barWidth * 0.45;
+      const endX = Math.min(inlineRightBound, Math.max(originX + 4, rawEndX));
+      const spanPx = Math.max(0, endX - originX);
+
+      // Period start hairline divider (subtle, crisp)
+      if (startI >= firstIdx && startI <= lastIdx) {
+        ctx.strokeStyle = `rgba(${pal.rgb}, ${(0.22 * opacity).toFixed(2)})`;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(originX, plotTop + 2);
+        ctx.lineTo(originX, plotBottom - 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Compact non-overlapping period header tag at top of period
+        const tag = `${pal.label}${p.isDeveloping ? '·DEV' : ''}`;
+        ctx.font = `600 9px ${this.theme.fontMono}`;
+        const tw = ctx.measureText(tag).width + 6;
+        let hy = plotTop + 11;
+        for (let tier = 0; tier < 4; tier++) {
+          const clash = inlineHeaderPlaced.some(h => Math.abs(h.y - hy) < 11 && !(originX + tw < h.x - 2 || originX > h.x + h.w + 2));
+          if (!clash) break;
+          hy += 12;
+        }
+        if (originX + tw < inlineRightBound) {
+          inlineHeaderPlaced.push({ x: originX, y: hy, w: tw });
+          ctx.fillStyle = `rgba(9, 14, 34, 0.72)`;
+          ctx.fillRect(originX + 1, hy - 8, tw, 11);
+          ctx.fillStyle = pal.hex;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tag, originX + 3, hy - 2.5);
+        }
+      }
+
+      // Volume + Delta Histograms (width capped to inlineWidthPct of span, max 104px)
+      const histW = Math.min(104, spanPx * ((Number(opts.inlineWidthPct) || 38) / 100));
+      if ((showVol || showDel) && histW >= 8 && p.rows?.length) {
+        const rows = this._groupProfileRows(p.rows, groupTicks);
+        let maxV = 1, maxD = 1;
+        for (const r of rows) {
+          if (r[1] > maxV) maxV = r[1];
+          const ad = Math.abs(r[2] || 0);
+          if (ad > maxD) maxD = ad;
+        }
+        const halfH = rowH * 0.5;
+        const pocTol = groupTicks * 0.25 * 0.6;
+        for (let i = 0; i < rows.length; i++) {
+          const [px, vol, delta] = rows[i];
+          if (!inRange(px)) continue;
+          const yy = yOf(px);
+          const bw = (vol / maxV) * histW;
+          const isPoc = p.poc > 0 && Math.abs(px - p.poc) <= pocTol;
+          const inVa = p.val > 0 && p.vah > 0 && px >= p.val && px <= p.vah;
+
+          if (showVol && bw >= 0.8) {
+            const alpha = isPoc ? 0.82 * opacity : inVa ? 0.36 * opacity : 0.16 * opacity;
+            ctx.fillStyle = `rgba(${pal.rgb}, ${alpha.toFixed(3)})`;
+            ctx.fillRect(originX, yy - halfH, bw, rowH);
+          }
+          if (showDel && delta !== 0) {
+            const dCap = showVol ? Math.min(bw, histW * 0.55) : histW;
+            const dw = Math.min(dCap, (Math.abs(delta) / maxD) * histW * 0.55);
+            if (dw >= 0.8) {
+              ctx.fillStyle = delta > 0
+                ? `rgba(${this.theme.bullRgb}, ${(0.56 * opacity).toFixed(3)})`
+                : `rgba(${this.theme.bearRgb}, ${(0.56 * opacity).toFixed(3)})`;
+              ctx.fillRect(originX, yy - halfH, dw, rowH);
+            }
+          }
+        }
+      }
+
+      // Period Key Levels: POC (solid) & VAH/VAL (dashed)
+      if (showPoc && p.poc > 0 && inRange(p.poc)) {
+        const py = yOf(p.poc);
+        ctx.strokeStyle = `rgba(${pal.rgb}, ${(0.92 * opacity).toFixed(2)})`;
+        ctx.lineWidth = p.isDeveloping ? 1.6 : 1.3;
+        ctx.beginPath();
+        ctx.moveTo(originX, py);
+        ctx.lineTo(endX, py);
+        ctx.stroke();
+
+        if (p.isDeveloping || endI >= lastIdx - 2) {
+          rightLabels.push({ y: py, color: pal.hex, text: `${pal.label} POC ${p.poc.toFixed(2)}`, priority: 2 });
+        } else if (spanPx >= 46) {
+          ctx.font = `600 8.5px ${this.theme.fontMono}`;
+          ctx.fillStyle = pal.hex;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(`${pal.label} POC`, originX + 3, py - 2);
+        }
+      }
+      if (showVa) {
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = `rgba(${pal.rgb}, ${(0.52 * opacity).toFixed(2)})`;
+        ctx.lineWidth = 1;
+        if (p.vah > 0 && inRange(p.vah)) {
+          const vy = yOf(p.vah);
+          ctx.beginPath(); ctx.moveTo(originX, vy); ctx.lineTo(endX, vy); ctx.stroke();
+          if (p.isDeveloping) rightLabels.push({ y: vy, color: pal.hex, text: `${pal.label} VAH`, priority: 3 });
+        }
+        if (p.val > 0 && inRange(p.val)) {
+          const vy = yOf(p.val);
+          ctx.beginPath(); ctx.moveTo(originX, vy); ctx.lineTo(endX, vy); ctx.stroke();
+          if (p.isDeveloping) rightLabels.push({ y: vy, color: pal.hex, text: `${pal.label} VAL`, priority: 3 });
+        }
+        ctx.setLineDash([]);
+      }
+    }
+
+    // 2. Causal Virgin POC Extensions per Active Timeframe
+    if (showVpoc && vpocs.length) {
+      for (const vp of vpocs) {
+        if (!isTfVisible(vp.tf) || !inRange(vp.price)) continue;
+        const sLoc = this._lx(vp.startBar);
+        if (sLoc < 0 || sLoc > activeIdx) continue;
+        const fLoc = vp.filledBar >= 0 ? this._lx(vp.filledBar) : -1;
+        const stillVirgin = vp.isVirgin || (fLoc >= 0 && fLoc > activeIdx);
+        if (!stillVirgin && fLoc >= 0 && fLoc < firstIdx) continue;
+
+        const pal = this.mtfPalette[vp.tf] || this.mtfPalette['1h'];
+        const x1 = Math.max(plotLeft, xOf(Math.max(firstIdx, sLoc)));
+        const x2 = stillVirgin
+          ? inlineRightBound
+          : Math.min(inlineRightBound, xOf(Math.min(activeIdx, fLoc)));
+        if (x2 <= x1 + 2) continue;
+
+        const py = yOf(vp.price);
+        ctx.strokeStyle = stillVirgin
+          ? `rgba(${pal.rgb}, ${(0.88 * opacity).toFixed(2)})`
+          : `rgba(${pal.rgb}, ${(0.28 * opacity).toFixed(2)})`;
+        ctx.lineWidth = stillVirgin ? 1.35 : 0.9;
+        ctx.setLineDash(stillVirgin ? [5, 3] : [2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1, py);
+        ctx.lineTo(x2, py);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (stillVirgin) {
+          // Small diamond terminator at right edge
+          ctx.fillStyle = pal.hex;
+          ctx.beginPath();
+          ctx.moveTo(x2, py - 3);
+          ctx.lineTo(x2 + 3, py);
+          ctx.lineTo(x2, py + 3);
+          ctx.lineTo(x2 - 3, py);
+          ctx.closePath();
+          ctx.fill();
+          rightLabels.push({ y: py, color: pal.hex, text: `${pal.label} vPOC ${vp.price.toFixed(2)}`, priority: 1 });
+        }
+      }
+    }
+
+    // 3. Right-Rail Composite Session Profile Dock (just left of DOM ladder / price axis)
+    if (activeSessionProf && railW >= 36) {
+      const dockRight = plotRight - 2;
+      const dockLeft = dockRight - railW;
+      // Subtle translucent dock backing lane
+      ctx.fillStyle = 'rgba(8, 13, 28, 0.36)';
+      ctx.fillRect(dockLeft, plotTop, railW + 2, plotBottom - plotTop);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(dockLeft, plotTop);
+      ctx.lineTo(dockLeft, plotBottom);
+      ctx.stroke();
+
+      const rows = this._groupProfileRows(activeSessionProf.rows, groupTicks);
+      if (rows.length && (showVol || showDel)) {
+        let maxV = 1, maxD = 1;
+        for (const r of rows) {
+          if (r[1] > maxV) maxV = r[1];
+          const ad = Math.abs(r[2] || 0);
+          if (ad > maxD) maxD = ad;
+        }
+        const halfH = rowH * 0.5;
+        const pocTol = groupTicks * 0.25 * 0.6;
+        for (let i = 0; i < rows.length; i++) {
+          const [px, vol, delta] = rows[i];
+          if (!inRange(px)) continue;
+          const yy = yOf(px);
+          const bw = (vol / maxV) * (railW - 4);
+          const isPoc = activeSessionProf.poc > 0 && Math.abs(px - activeSessionProf.poc) <= pocTol;
+          const inVa = activeSessionProf.val > 0 && activeSessionProf.vah > 0 && px >= activeSessionProf.val && px <= activeSessionProf.vah;
+
+          if (showVol && bw >= 0.8) {
+            ctx.fillStyle = isPoc
+              ? `rgba(255, 209, 102, ${(0.88 * opacity).toFixed(2)})`
+              : inVa
+                ? `rgba(124, 156, 232, ${(0.46 * opacity).toFixed(2)})`
+                : `rgba(110, 128, 162, ${(0.24 * opacity).toFixed(2)})`;
+            ctx.fillRect(dockRight - bw, yy - halfH, bw, rowH);
+          }
+          if (showDel && delta !== 0) {
+            const dCap = showVol ? Math.min(bw, railW * 0.52) : (railW - 4);
+            const dw = Math.min(dCap, (Math.abs(delta) / maxD) * (railW * 0.52));
+            if (dw >= 0.8) {
+              ctx.fillStyle = delta > 0
+                ? `rgba(${this.theme.bullRgb}, ${(0.64 * opacity).toFixed(2)})`
+                : `rgba(${this.theme.bearRgb}, ${(0.64 * opacity).toFixed(2)})`;
+              ctx.fillRect(dockRight - dw, yy - halfH, dw, rowH);
+            }
+          }
+        }
+      }
+
+      // Composite POC & VAH/VAL highlights across dock
+      if (showPoc && activeSessionProf.poc > 0 && inRange(activeSessionProf.poc)) {
+        const py = yOf(activeSessionProf.poc);
+        ctx.strokeStyle = `rgba(255, 209, 102, ${(0.95 * opacity).toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(dockLeft, py); ctx.lineTo(dockRight, py); ctx.stroke();
+        rightLabels.push({ y: py, color: '#ffd166', text: `SESS POC ${activeSessionProf.poc.toFixed(2)}`, priority: 0 });
+      }
+      if (showVa) {
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = `rgba(142, 202, 230, ${(0.62 * opacity).toFixed(2)})`;
+        ctx.lineWidth = 1;
+        if (activeSessionProf.vah > 0 && inRange(activeSessionProf.vah)) {
+          const vy = yOf(activeSessionProf.vah);
+          ctx.beginPath(); ctx.moveTo(dockLeft, vy); ctx.lineTo(dockRight, vy); ctx.stroke();
+        }
+        if (activeSessionProf.val > 0 && inRange(activeSessionProf.val)) {
+          const vy = yOf(activeSessionProf.val);
+          ctx.beginPath(); ctx.moveTo(dockLeft, vy); ctx.lineTo(dockRight, vy); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
+
+      // Compact dock header label
+      ctx.font = `700 8.5px ${this.theme.fontMono}`;
+      ctx.fillStyle = 'rgba(255, 209, 102, 0.85)';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      const netD = activeSessionProf.netDelta || 0;
+      const dStr = `${netD >= 0 ? '+' : ''}${Math.abs(netD) >= 1000 ? (netD / 1000).toFixed(1) + 'k' : netD}`;
+      ctx.fillText(`SESS Δ${dStr}`, dockRight - 3, plotTop + 4);
+    }
+
+    // 4. Vertical Collision-Avoidance Label Stack along inlineRightBound
+    this._drawMtfLevelLabels(ctx, rightLabels, inlineRightBound - 4, plotTop + 14, plotBottom - 12);
+    ctx.restore();
+  }
+
+  _drawMtfLevelLabels(ctx, labels, anchorX, minY, maxY) {
+    if (!labels.length) return;
+    // Deduplicate identical labels and prioritize key POC/vPOCs
+    const sorted = labels
+      .slice()
+      .sort((a, b) => a.y - b.y || a.priority - b.priority)
+      .slice(0, 18);
+
+    const minGap = 13;
+    const placed = [];
+    for (const item of sorted) {
+      let y = Math.max(minY, Math.min(maxY, item.y));
+      for (const prev of placed) {
+        if (Math.abs(y - prev.drawY) < minGap) {
+          y = prev.drawY + minGap;
+        }
+      }
+      if (y > maxY) continue;
+      placed.push({ ...item, drawY: y });
+    }
+
+    ctx.font = `600 9px ${this.theme.fontMono}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (const p of placed) {
+      const tw = ctx.measureText(p.text).width + 8;
+      // Subtle translucent dark strip behind text for high contrast without pill clutter
+      ctx.fillStyle = 'rgba(9, 14, 34, 0.82)';
+      ctx.fillRect(anchorX - tw, p.drawY - 5.5, tw, 11);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(anchorX - tw, p.drawY - 5.5, 2, 11);
+      ctx.fillText(p.text, anchorX - 3, p.drawY + 0.5);
+      // Thin leader line if label was vertically nudged
+      if (Math.abs(p.drawY - p.y) >= 3) {
+        ctx.strokeStyle = p.color;
+        ctx.globalAlpha = 0.42;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(anchorX, p.drawY);
+        ctx.lineTo(anchorX + 4, p.y);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // ==================== CUSTOM INDICATOR ENGINE HOOKS & RENDERERS ====================
+  setCustomIndicators(list) {
+    this.customIndicators = Array.isArray(list) ? list : [];
+    this._indCache = null;
+    this.requestDraw();
+  }
+
+  setPriorSessionSummary(summary) {
+    this.priorSessionSummary = summary || null;
+    this._indCache = null;
+    this.requestDraw();
+  }
+
+  setAvwapAnchorMode(uidOrNull) {
+    this.avwapAnchorTargetUid = uidOrNull || null;
+    this.canvas.style.cursor = this.avwapAnchorTargetUid ? 'cell' : 'crosshair';
+    this.requestDraw();
+  }
+
+  _getIndicatorsData(activeIdx) {
+    const engine = window.BrainIndicatorsEngine;
+    const frames = this.session?.frames;
+    if (!engine || !frames?.length || !this.customIndicators?.length) return null;
+    const enabled = this.customIndicators.filter(i => i && i.enabled && i.visible !== false);
+    if (!enabled.length) return null;
+    const idx = Math.max(0, Math.min(frames.length - 1, activeIdx ?? (frames.length - 1)));
+    const pKey = this.priorSessionSummary
+      ? `${this.priorSessionSummary.date || ''}:${this.priorSessionSummary.high}:${this.priorSessionSummary.low}`
+      : 'none';
+    const rawFrames = this._rawSession?.frames;
+    const key = `${this.session?.date || ''}|${this.chartTimeframe}|${frames.length}|${rawFrames?.length || 0}|${idx}|${pKey}|${JSON.stringify(enabled)}`;
+    if (this._indCache && this._indCache.key === key) return this._indCache.data;
+    const data = engine.computeSessionIndicators(frames, enabled, {
+      maxIdx: idx,
+      priorSession: this.priorSessionSummary,
+      rawFrames,
+      rawToView: this._rawIdxToAggIdx,
+      chartTimeframe: this.chartTimeframe
+    });
+    this._indCache = { key, data };
+    return data;
+  }
+
+  getIndicatorLegendValues(localIdx) {
+    const frames = this.session?.frames;
+    const engine = window.BrainIndicatorsEngine;
+    if (!engine || !frames?.length || !this.customIndicators?.length) return [];
+    const idx = Math.max(0, Math.min(frames.length - 1, localIdx ?? this.replayIndex));
+    const state = this._getIndicatorsData(idx);
+    const out = [];
+    for (const inst of this.customIndicators) {
+      if (!inst || !inst.enabled) continue;
+      const def = engine.INDICATOR_BY_ID.get(inst.id);
+      if (!def) continue;
+      const p = inst.params || {};
+      const dp = def.defaultParams || {};
+      const color = p.color || p.colorBull || p.bullColor || p.colorBasis || p.color1 || p.colorMacd || p.macdColor || p.colorAtr || p.atrColor || p.colorHigh || p.colorBb || dp.color || dp.colorBull || dp.colorBasis || dp.color1 || dp.colorMacd || dp.colorAtr || dp.colorHigh || dp.colorBb || '#60a5fa';
+      const tfTag = (p.timeframe && p.timeframe !== 'chart') ? ` [${p.timeframe}]` : '';
+      const baseLabel = (def.shortName || def.name) + tfTag;
+      if (inst.visible === false) {
+        out.push({ uid: inst.uid, id: inst.id, label: baseLabel, color, visible: false, valueText: 'Hidden' });
+        continue;
+      }
+      const item = state?.byUid?.get(inst.uid || inst.id);
+      const d = item?.data;
+      let valueText = '';
+      if (d) {
+        switch (inst.id) {
+          case 'fvg': {
+            const active = (d.zones || []).filter(z => !z.mitigated && z.createdBar <= idx).length;
+            valueText = `${active} active`;
+            break;
+          }
+          case 'orderBlocks': {
+            const active = (d.zones || []).filter(z => !z.mitigated && z.createdBar <= idx).length;
+            valueText = `${active} active`;
+            break;
+          }
+          case 'liqSweeps': {
+            const activePools = (d.pools || []).filter(pl => pl.confirmBar <= idx && (pl.endBar < 0 || pl.endBar > idx)).length;
+            valueText = `${activePools} pools · ${(d.sweeps || []).filter(s => s.bar <= idx).length} swp`;
+            break;
+          }
+          case 'bigPrints': {
+            const near = (d.bubbles || []).filter(b => b.bar <= idx);
+            const lastB = near[near.length - 1];
+            valueText = lastB ? `${lastB.size} @ ${lastB.price.toFixed(2)}` : `${near.length}`;
+            break;
+          }
+          case 'edgeExhaustion': {
+            const cnt = (d.flags || []).filter(f => f.bar <= idx).length;
+            valueText = `${cnt} flags`;
+            break;
+          }
+          case 'bollinger': {
+            const m = d.basis?.[idx], pb = d.pctB?.[idx];
+            valueText = Number.isFinite(m) ? `${m.toFixed(2)}${Number.isFinite(pb) ? ` · ${Math.round(pb * 100)}%B` : ''}` : '—';
+            break;
+          }
+          case 'maRibbon': {
+            const v1 = d.ma1?.[idx], v2 = d.ma2?.[idx];
+            valueText = Number.isFinite(v1) ? `${v1.toFixed(2)}${Number.isFinite(v2) ? ' / ' + v2.toFixed(2) : ''}` : '—';
+            break;
+          }
+          case 'vwapBands': {
+            const vw = d.vwap?.[idx];
+            valueText = Number.isFinite(vw) ? vw.toFixed(2) : '—';
+            break;
+          }
+          case 'anchoredVwap': {
+            const av = d.line?.[idx];
+            if (inst.params?.anchorMode === 'customBar' && d.anchorIdx < 0) valueText = 'Pick anchor';
+            else valueText = Number.isFinite(av) ? av.toFixed(2) : 'Pre-anchor';
+            break;
+          }
+          case 'ttmSqueeze': {
+            valueText = d.squeezeOn?.[idx] ? 'SQZ ON' : (d.fireSide?.[idx] ? 'FIRE' : 'OFF');
+            break;
+          }
+          case 'supertrend': {
+            const st = d.line?.[idx], tr = d.trend?.[idx];
+            valueText = Number.isFinite(st) ? `${st.toFixed(2)} ${tr > 0 ? '↑' : '↓'}` : '—';
+            break;
+          }
+          case 'initialBalance':
+          case 'orb':
+          case 'overnightRange': {
+            const seg = (d.segments || []).slice().reverse().find(s => s.startBar <= idx);
+            valueText = seg ? `${seg.high.toFixed(2)} / ${seg.low.toFixed(2)}` : 'Pending';
+            break;
+          }
+          case 'priorDayLevels': {
+            valueText = d.available ? `${d.high.toFixed(2)} / ${d.low.toFixed(2)}` : 'N/A (1 session)';
+            break;
+          }
+          case 'rsi': {
+            const rv = d.rsi?.[idx];
+            valueText = Number.isFinite(rv) ? rv.toFixed(1) : '—';
+            break;
+          }
+          case 'macd': {
+            const mv = d.macd?.[idx], hv = d.hist?.[idx];
+            valueText = Number.isFinite(mv) ? `${mv.toFixed(2)} (${hv >= 0 ? '+' : ''}${Number.isFinite(hv) ? hv.toFixed(2) : '—'})` : '—';
+            break;
+          }
+          case 'atrTape': {
+            const av = d.atr?.[idx], rv = d.relVol?.[idx];
+            valueText = Number.isFinite(av) ? `${av.toFixed(2)} · ${Number.isFinite(rv) ? rv.toFixed(1) + 'x' : '—'}` : '—';
+            break;
+          }
+        }
+      }
+      out.push({
+        uid: inst.uid || inst.id,
+        id: inst.id,
+        label: baseLabel,
+        color,
+        visible: true,
+        valueText
+      });
+    }
+    return out;
+  }
+
+  _hexToRgba(hex, alpha = 1) {
+    if (!hex || typeof hex !== 'string') return `rgba(96, 165, 250, ${alpha})`;
+    if (hex.startsWith('rgba') || hex.startsWith('rgb')) return hex;
+    let c = hex.replace('#', '').trim();
+    if (c.length === 3) c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2];
+    if (c.length !== 6) return `rgba(96, 165, 250, ${alpha})`;
+    const r = parseInt(c.slice(0, 2), 16);
+    const g = parseInt(c.slice(2, 4), 16);
+    const b = parseInt(c.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  _drawSeriesArray(ctx, arr, firstIdx, lastIdx, xOf, yOf, color, lineWidth = 1.4, dash = []) {
+    if (!arr) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    let started = false;
+    const end = Math.min(lastIdx, arr.length - 1);
+    for (let i = Math.max(0, firstIdx); i <= end; i++) {
+      const v = arr[i];
+      if (!Number.isFinite(v)) { started = false; continue; }
+      const x = xOf(i), y = yOf(v);
+      if (!started) { ctx.moveTo(x, y); started = true; }
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawHLevelLine(ctx, x0, x1, price, color, label, yOf, inRange, dash = [], lineWidth = 1, alpha = 0.88) {
+    if (!Number.isFinite(price) || !inRange(price) || x1 <= x0) return;
+    const yy = Math.round(yOf(price)) + 0.5;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    ctx.moveTo(x0, yy);
+    ctx.lineTo(x1, yy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (label && (x1 - x0) >= 36) {
+      ctx.font = `600 9.5px ${this.theme.fontMono}`;
+      ctx.fillStyle = color;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(label, x1 - 4, yy - 2);
+    }
+    ctx.restore();
+  }
+
+  _drawIndicatorOverlaysUnder(ctx, indState, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange) {
+    const halfW = this.barWidth * 0.5;
+    for (const item of indState.overlays) {
+      const { id, params, data } = item;
+      if (!data) continue;
+      const tfBadge = (params.timeframe && params.timeframe !== 'chart') ? ` ${params.timeframe}` : '';
+
+      if (id === 'fvg') {
+        const bullC = params.colorBull || params.bullColor || '#10b981';
+        const bearC = params.colorBear || params.bearColor || '#f43f5e';
+        const invC = params.colorInv || params.invColor || '#a855f7';
+        const showInv = params.enableInversion ?? params.showInversion ?? true;
+        const baseAlpha = Math.max(0.04, Math.min(0.5, Number(params.opacity) || 0.16));
+        for (const z of data.zones || []) {
+          if (z.createdBar > activeIdx) continue;
+          if (z.mitigated && z.endBar >= 0 && z.endBar < firstIdx) continue;
+          if (z.inverted && !showInv && z.invertedBar >= 0 && z.invertedBar < firstIdx) continue;
+          if (!inRange(z.low) && !inRange(z.high)) continue;
+          const x0 = Math.max(plotLeft, xOf(Math.max(firstIdx, z.startBar)) - halfW);
+          const endB = (z.endBar >= 0 && z.endBar <= activeIdx) ? z.endBar : activeIdx;
+          const x1 = Math.min(plotRight, xOf(Math.min(lastIdx, endB)) + halfW);
+          if (x1 <= x0) continue;
+          const yTop = yOf(z.high), yBot = yOf(z.low);
+          const col = z.inverted ? invC : (z.dir > 0 ? bullC : bearC);
+          const alpha = z.mitigated ? baseAlpha * 0.35 : baseAlpha;
+          ctx.save();
+          ctx.fillStyle = this._hexToRgba(col, alpha);
+          ctx.fillRect(x0, yTop, x1 - x0, Math.max(2, yBot - yTop));
+          ctx.strokeStyle = this._hexToRgba(col, z.mitigated ? 0.25 : 0.65);
+          ctx.lineWidth = 1;
+          ctx.setLineDash(z.inverted ? [3, 2] : []);
+          ctx.strokeRect(x0, yTop, x1 - x0, Math.max(2, yBot - yTop));
+          const yMid = yOf(z.mid);
+          ctx.setLineDash([2, 3]);
+          ctx.strokeStyle = this._hexToRgba(col, 0.45);
+          ctx.beginPath(); ctx.moveTo(x0, yMid); ctx.lineTo(x1, yMid); ctx.stroke();
+          if ((x1 - x0) >= 42 && (yBot - yTop) >= 9) {
+            ctx.font = `600 8.5px ${this.theme.fontMono}`;
+            ctx.fillStyle = col;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            const tag = `${z.inverted ? 'IFVG' : 'FVG'}${z.dir > 0 ? '+' : '-'}${tfBadge}`;
+            ctx.fillText(tag, x1 - 4, yMid);
+          }
+          ctx.restore();
+        }
+      } else if (id === 'orderBlocks') {
+        const bullC = params.colorBull || params.bullColor || '#22c55e';
+        const bearC = params.colorBear || params.bearColor || '#ef4444';
+        const brkC = params.colorBreaker || params.breakerColor || '#f59e0b';
+        const baseAlpha = Math.max(0.04, Math.min(0.5, Number(params.opacity) || 0.14));
+        for (const z of data.zones || []) {
+          if (z.createdBar > activeIdx) continue;
+          if (z.mitigated && z.endBar >= 0 && z.endBar < firstIdx) continue;
+          if (!inRange(z.low) && !inRange(z.high)) continue;
+          const x0 = Math.max(plotLeft, xOf(Math.max(firstIdx, z.startBar)) - halfW);
+          const endB = (z.endBar >= 0 && z.endBar <= activeIdx) ? z.endBar : activeIdx;
+          const x1 = Math.min(plotRight, xOf(Math.min(lastIdx, endB)) + halfW);
+          if (x1 <= x0) continue;
+          const yTop = yOf(z.high), yBot = yOf(z.low);
+          const col = z.isBreaker ? brkC : (z.dir > 0 ? bullC : bearC);
+          ctx.save();
+          ctx.fillStyle = this._hexToRgba(col, z.mitigated ? baseAlpha * 0.35 : baseAlpha);
+          ctx.fillRect(x0, yTop, x1 - x0, Math.max(2, yBot - yTop));
+          ctx.strokeStyle = this._hexToRgba(col, z.mitigated ? 0.25 : 0.72);
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash(z.isBreaker ? [4, 2] : []);
+          ctx.strokeRect(x0, yTop, x1 - x0, Math.max(2, yBot - yTop));
+          if ((x1 - x0) >= 38 && (yBot - yTop) >= 9) {
+            ctx.font = `700 8.5px ${this.theme.fontMono}`;
+            ctx.fillStyle = col;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            const tag = `${z.isBreaker ? 'BRK' : 'OB'}${z.dir > 0 ? '+' : '-'}${tfBadge}`;
+            ctx.fillText(tag, x0 + 4, yTop + 2);
+          }
+          ctx.restore();
+        }
+      } else if (id === 'liqSweeps') {
+        const eqhC = params.colorHigh || params.eqhColor || '#fb7185';
+        const eqlC = params.colorLow || params.eqlColor || '#38bdf8';
+        for (const p of data.pools || []) {
+          if (p.confirmBar > activeIdx) continue;
+          if (p.endBar >= 0 && p.endBar < firstIdx) continue;
+          if (!inRange(p.price)) continue;
+          const x0 = Math.max(plotLeft, xOf(Math.max(firstIdx, p.startBar)));
+          const endB = (p.endBar >= 0 && p.endBar <= activeIdx) ? p.endBar : activeIdx;
+          const x1 = Math.min(plotRight, xOf(Math.min(lastIdx, endB)) + halfW);
+          const col = p.dir < 0 ? eqhC : eqlC;
+          this._drawHLevelLine(ctx, x0, x1, p.price, col, (p.dir < 0 ? 'EQH' : 'EQL') + tfBadge, yOf, inRange, [2, 3], 1.1, p.endBar >= 0 ? 0.35 : 0.85);
+        }
+      } else if (id === 'initialBalance' || id === 'orb' || id === 'overnightRange') {
+        const hiC = id === 'initialBalance' ? (params.colorHigh || params.hiColor || '#38bdf8') : id === 'orb' ? (params.colorHigh || params.hiColor || '#22d3ee') : (params.colorHigh || params.hiColor || '#f59e0b');
+        const loC = id === 'initialBalance' ? (params.colorLow || params.loColor || '#f59e0b') : id === 'orb' ? (params.colorLow || params.loColor || '#fb7185') : (params.colorLow || params.loColor || '#818cf8');
+        const tagPrefix = id === 'initialBalance' ? 'IB' : id === 'orb' ? 'ORB' : 'ON';
+        for (const seg of data.segments || []) {
+          if (seg.startBar > activeIdx || seg.endBar < firstIdx) continue;
+          const x0 = Math.max(plotLeft, xOf(Math.max(firstIdx, seg.startBar)) - halfW);
+          const lockX = Math.min(plotRight, xOf(Math.min(lastIdx, seg.lockBar)) + halfW);
+          const x1 = Math.min(plotRight, xOf(Math.min(lastIdx, Math.min(activeIdx, seg.endBar))) + halfW);
+          if (x1 <= x0) continue;
+          if (lockX > x0 && (inRange(seg.high) || inRange(seg.low))) {
+            ctx.save();
+            ctx.fillStyle = this._hexToRgba(hiC, 0.06);
+            const yt = yOf(seg.high), yb = yOf(seg.low);
+            ctx.fillRect(x0, yt, lockX - x0, Math.max(2, yb - yt));
+            ctx.restore();
+          }
+          this._drawHLevelLine(ctx, x0, x1, seg.high, hiC, `${tagPrefix}H ${seg.high.toFixed(2)}`, yOf, inRange, [], 1.3, 0.9);
+          this._drawHLevelLine(ctx, x0, x1, seg.low, loC, `${tagPrefix}L ${seg.low.toFixed(2)}`, yOf, inRange, [], 1.3, 0.9);
+          if ((id === 'initialBalance' && params.showMid !== false) || (id === 'overnightRange' && params.showMid !== false)) {
+            this._drawHLevelLine(ctx, x0, x1, seg.mid, '#94a3b8', `${tagPrefix}Mid`, yOf, inRange, [3, 3], 1.0, 0.65);
+          }
+          if (id === 'initialBalance' && seg.locked) {
+            if (params.showExt15 ?? params.showExtensions ?? true) {
+              this._drawHLevelLine(ctx, lockX, x1, seg.ext15Hi, hiC, 'IB 1.5x', yOf, inRange, [4, 4], 1.0, 0.48);
+              this._drawHLevelLine(ctx, lockX, x1, seg.ext15Lo, loC, 'IB -1.5x', yOf, inRange, [4, 4], 1.0, 0.48);
+            }
+            if (params.showExt20 ?? params.showExtensions ?? true) {
+              this._drawHLevelLine(ctx, lockX, x1, seg.ext20Hi, hiC, 'IB 2.0x', yOf, inRange, [2, 4], 0.9, 0.36);
+              this._drawHLevelLine(ctx, lockX, x1, seg.ext20Lo, loC, 'IB -2.0x', yOf, inRange, [2, 4], 0.9, 0.36);
+            }
+          }
+        }
+      } else if (id === 'priorDayLevels' && data.available) {
+        const pdhC = params.colorHigh || params.pdhColor || '#f43f5e';
+        const pdlC = params.colorLow || params.pdlColor || '#10b981';
+        const pdcC = params.colorClose || params.pdcColor || '#cbd5e1';
+        this._drawHLevelLine(ctx, plotLeft, plotRight, data.high, pdhC, `PDH ${data.high.toFixed(2)}`, yOf, inRange, [6, 3], 1.35, 0.88);
+        this._drawHLevelLine(ctx, plotLeft, plotRight, data.low, pdlC, `PDL ${data.low.toFixed(2)}`, yOf, inRange, [6, 3], 1.35, 0.88);
+        if ((params.showClose ?? params.showPdc ?? true) && Number.isFinite(data.close)) {
+          this._drawHLevelLine(ctx, plotLeft, plotRight, data.close, pdcC, `PDC ${data.close.toFixed(2)}`, yOf, inRange, [2, 3], 1.05, 0.68);
+        }
+      } else if (id === 'vwapBands') {
+        const col = params.color || '#38bdf8';
+        const b1 = params.color1 || params.band1Color || '#60a5fa';
+        const b2 = params.color2 || params.band2Color || '#a78bfa';
+        if (params.fillBands !== false && params.show1 !== false) {
+          ctx.save();
+          ctx.fillStyle = this._hexToRgba(b1, 0.06);
+          ctx.beginPath();
+          let started = false;
+          const end = Math.min(lastIdx, (data.upper1?.length || 0) - 1);
+          const validX = [];
+          for (let i = Math.max(0, firstIdx); i <= end; i++) {
+            if (!Number.isFinite(data.upper1[i]) || !Number.isFinite(data.lower1[i])) continue;
+            const x = xOf(i);
+            if (!started) { ctx.moveTo(x, yOf(data.upper1[i])); started = true; }
+            else ctx.lineTo(x, yOf(data.upper1[i]));
+            validX.push([x, yOf(data.lower1[i])]);
+          }
+          for (let k = validX.length - 1; k >= 0; k--) ctx.lineTo(validX[k][0], validX[k][1]);
+          if (validX.length > 1) { ctx.closePath(); ctx.fill(); }
+          ctx.restore();
+        }
+
+        this._drawSeriesArray(ctx, data.vwap, firstIdx, lastIdx, xOf, yOf, col, 1.7, []);
+        if (params.show1 !== false) {
+          this._drawSeriesArray(ctx, data.upper1, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(b1, 0.72), 1.0, [4, 3]);
+          this._drawSeriesArray(ctx, data.lower1, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(b1, 0.72), 1.0, [4, 3]);
+        }
+        if (params.show2 !== false) {
+          this._drawSeriesArray(ctx, data.upper2, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(b2, 0.65), 1.0, [2, 3]);
+          this._drawSeriesArray(ctx, data.lower2, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(b2, 0.65), 1.0, [2, 3]);
+        }
+        if (params.show3 !== false) {
+          this._drawSeriesArray(ctx, data.upper3, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(b2, 0.42), 0.9, [2, 5]);
+          this._drawSeriesArray(ctx, data.lower3, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(b2, 0.42), 0.9, [2, 5]);
+        }
+      } else if (id === 'anchoredVwap') {
+        const col = params.color || '#e879f9';
+        this._drawSeriesArray(ctx, data.line, firstIdx, lastIdx, xOf, yOf, col, 1.75, []);
+        if (params.showBands !== false) {
+          this._drawSeriesArray(ctx, data.upper, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(col, 0.55), 1.0, [3, 3]);
+          this._drawSeriesArray(ctx, data.lower, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(col, 0.55), 1.0, [3, 3]);
+        }
+        const avLast = data.line?.[activeIdx];
+        if (Number.isFinite(avLast) && inRange(avLast)) {
+          ctx.save();
+          ctx.font = `600 9.5px ${this.theme.fontMono}`;
+          ctx.fillStyle = col;
+          ctx.textAlign = 'right';
+          ctx.fillText(`AVWAP ${avLast.toFixed(2)}`, plotRight - 4, yOf(avLast) - 5);
+          ctx.restore();
+        }
+      } else if (id === 'bollinger') {
+        const basisC = params.colorBasis || '#60a5fa';
+        const bandC = params.colorBand || '#38bdf8';
+        if (params.fillBands !== false) {
+          ctx.save();
+          ctx.fillStyle = this._hexToRgba(bandC, 0.065);
+          ctx.beginPath();
+          let started = false;
+          const end = Math.min(lastIdx, (data.upper?.length || 0) - 1);
+          const lowerPts = [];
+          for (let i = Math.max(0, firstIdx); i <= end; i++) {
+            if (!Number.isFinite(data.upper[i]) || !Number.isFinite(data.lower[i])) continue;
+            const x = xOf(i);
+            if (!started) { ctx.moveTo(x, yOf(data.upper[i])); started = true; }
+            else ctx.lineTo(x, yOf(data.upper[i]));
+            lowerPts.push([x, yOf(data.lower[i])]);
+          }
+          for (let k = lowerPts.length - 1; k >= 0; k--) ctx.lineTo(lowerPts[k][0], lowerPts[k][1]);
+          if (lowerPts.length > 1) { ctx.closePath(); ctx.fill(); }
+          ctx.restore();
+        }
+        this._drawSeriesArray(ctx, data.upper, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(bandC, 0.85), 1.25, []);
+        this._drawSeriesArray(ctx, data.lower, firstIdx, lastIdx, xOf, yOf, this._hexToRgba(bandC, 0.85), 1.25, []);
+        this._drawSeriesArray(ctx, data.basis, firstIdx, lastIdx, xOf, yOf, basisC, 1.35, [4, 3]);
+        const bbMid = data.basis?.[activeIdx];
+        if (Number.isFinite(bbMid) && inRange(bbMid)) {
+          ctx.save();
+          ctx.font = `600 9px ${this.theme.fontMono}`;
+          ctx.fillStyle = basisC;
+          ctx.textAlign = 'right';
+          ctx.fillText(`BB(${params.length ?? params.period ?? 20},${params.mult ?? params.stdDev ?? 2})${tfBadge} ${bbMid.toFixed(2)}`, plotRight - 4, yOf(bbMid) - 5);
+          ctx.restore();
+        }
+      } else if (id === 'maRibbon') {
+        if (params.show1 !== false) this._drawSeriesArray(ctx, data.ma1, firstIdx, lastIdx, xOf, yOf, params.color1 || '#38bdf8', 1.35, []);
+        if (params.show2 !== false) this._drawSeriesArray(ctx, data.ma2, firstIdx, lastIdx, xOf, yOf, params.color2 || '#f59e0b', 1.4, []);
+        if (params.show3 !== false && data.ma3) this._drawSeriesArray(ctx, data.ma3, firstIdx, lastIdx, xOf, yOf, params.color3 || '#a78bfa', 1.5, []);
+        if (params.show4 !== false && data.ma4) this._drawSeriesArray(ctx, data.ma4, firstIdx, lastIdx, xOf, yOf, params.color4 || '#94a3b8', 1.7, [5, 3]);
+      } else if (id === 'ttmSqueeze' && params.showBands !== false) {
+        const bbC = this._hexToRgba(params.colorBb || '#38bdf8', 0.58);
+        this._drawSeriesArray(ctx, data.bbUpper, firstIdx, lastIdx, xOf, yOf, bbC, 1.0, []);
+        this._drawSeriesArray(ctx, data.bbLower, firstIdx, lastIdx, xOf, yOf, bbC, 1.0, []);
+        if (params.showKeltner !== false) {
+          const kcC = this._hexToRgba(params.colorKc || '#f59e0b', 0.5);
+          this._drawSeriesArray(ctx, data.kcUpper, firstIdx, lastIdx, xOf, yOf, kcC, 1.0, [4, 3]);
+          this._drawSeriesArray(ctx, data.kcLower, firstIdx, lastIdx, xOf, yOf, kcC, 1.0, [4, 3]);
+        }
+      } else if (id === 'supertrend') {
+        const bullC = params.colorBull || params.bullColor || '#10b981';
+        const bearC = params.colorBear || params.bearColor || '#f43f5e';
+        const doFill = params.showFill !== false;
+        const end = Math.min(lastIdx, (data.line?.length || 0) - 1);
+        ctx.save();
+        ctx.lineWidth = 1.9;
+        for (let i = Math.max(1, firstIdx + 1); i <= end; i++) {
+          const v0 = data.line[i - 1], v1 = data.line[i];
+          if (!Number.isFinite(v0) || !Number.isFinite(v1)) continue;
+          const tr = data.trend[i];
+          const col = tr >= 0 ? bullC : bearC;
+          const x0 = xOf(i - 1), x1 = xOf(i);
+          if (tr === data.trend[i - 1]) {
+            if (doFill) {
+              ctx.fillStyle = this._hexToRgba(col, 0.06);
+              const hl0 = (frames[i - 1].bar[2] + frames[i - 1].bar[3]) * 0.5;
+              const hl1 = (frames[i].bar[2] + frames[i].bar[3]) * 0.5;
+              ctx.beginPath();
+              ctx.moveTo(x0, yOf(v0));
+              ctx.lineTo(x1, yOf(v1));
+              ctx.lineTo(x1, yOf(hl1));
+              ctx.lineTo(x0, yOf(hl0));
+              ctx.closePath();
+              ctx.fill();
+            }
+            ctx.strokeStyle = col;
+            ctx.beginPath();
+            ctx.moveTo(x0, yOf(v0));
+            ctx.lineTo(x1, yOf(v1));
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  _drawIndicatorOverlaysOver(ctx, indState, frames, firstIdx, lastIdx, activeIdx, xOf, yOf, plotLeft, plotRight, plotTop, plotBottom, inRange, signalStacker) {
+    for (const item of indState.overlays) {
+      const { id, params, data } = item;
+      if (!data) continue;
+      const tfBadge = (params.timeframe && params.timeframe !== 'chart') ? ` ${params.timeframe}` : '';
+
+      if (id === 'anchoredVwap' && data.anchorIdx >= firstIdx && data.anchorIdx <= activeIdx) {
+        const ax = xOf(data.anchorIdx);
+        const ay = yOf(data.line[data.anchorIdx] || frames[data.anchorIdx]?.bar?.[4] || 0);
+        const col = params.color || '#e879f9';
+        ctx.save();
+        ctx.fillStyle = col;
+        ctx.strokeStyle = '#090e22';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(ax, ay, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else if (id === 'bigPrints') {
+        const bullC = params.colorBull || params.bullColor || '#22c55e';
+        const bearC = params.colorBear || params.bearColor || '#ef4444';
+        const scale = Math.max(0.4, Math.min(2.5, Number(params.bubbleScale) || 1));
+        for (const b of data.bubbles || []) {
+          if (b.bar < firstIdx || b.bar > activeIdx || b.bar > lastIdx) continue;
+          if (!inRange(b.price)) continue;
+          const bx = xOf(b.bar), by = yOf(b.price);
+          const r = Math.max(5, Math.min(22, (4.5 + Math.sqrt(b.size) * 0.42) * scale));
+          const col = b.side > 0 ? bullC : bearC;
+          ctx.save();
+          ctx.fillStyle = this._hexToRgba(col, 0.28);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(bx, by, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          if (r >= 9) {
+            ctx.font = `700 8.5px ${this.theme.fontMono}`;
+            ctx.fillStyle = '#f8fafc';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(b.size >= 1000 ? (b.size / 1000).toFixed(1) + 'k' : String(b.size), bx, by + 0.5);
+          }
+          ctx.restore();
+        }
+      } else if (id === 'edgeExhaustion') {
+        const bullC = params.colorBull || '#10b981';
+        const bearC = params.colorBear || '#f43f5e';
+        for (const fl of data.flags || []) {
+          if (fl.bar < firstIdx || fl.bar > activeIdx || fl.bar > lastIdx) continue;
+          if (!inRange(fl.price)) continue;
+          const fx = xOf(fl.bar), fy = yOf(fl.price) + (fl.side > 0 ? 7 : -7);
+          const col = fl.side > 0 ? bullC : bearC;
+          ctx.save();
+          ctx.fillStyle = col;
+          ctx.font = `700 8.5px ${this.theme.fontMono}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = fl.side > 0 ? 'top' : 'bottom';
+          ctx.fillText(fl.side > 0 ? '▲0P' : '▼0P', fx, fy);
+          ctx.restore();
+        }
+      } else if (id === 'liqSweeps') {
+        const eqhC = params.colorHigh || params.eqhColor || '#fb7185';
+        const eqlC = params.colorLow || params.eqlColor || '#38bdf8';
+        for (const sw of data.sweeps || []) {
+          if (sw.bar < firstIdx || sw.bar > activeIdx || sw.bar > lastIdx) continue;
+          if (!inRange(sw.price)) continue;
+          const col = sw.side > 0 ? eqlC : eqhC;
+          const bx = xOf(sw.bar);
+          const placed = signalStacker?.place
+            ? signalStacker.place(sw.bar, sw.side > 0 ? 'below' : 'above', 34, 13)
+            : null;
+          const by = placed ? placed.cy : (yOf(sw.price) + (sw.side > 0 ? 12 : -12));
+          ctx.save();
+          ctx.fillStyle = col;
+          ctx.font = `700 9px ${this.theme.fontMono}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText((sw.side > 0 ? '▲SWP' : '▼SWP') + tfBadge, bx, by);
+          ctx.restore();
+        }
+      } else if (id === 'bollinger') {
+        const bandC = params.colorBand || '#38bdf8';
+        const end = Math.min(lastIdx, activeIdx, (data.breakSide?.length || 0) - 1);
+        ctx.save();
+        ctx.font = `700 8.5px ${this.theme.fontMono}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let i = Math.max(0, firstIdx); i <= end; i++) {
+          const brk = data.breakSide[i];
+          if (!brk) continue;
+          const xx = xOf(i);
+          const placed = signalStacker?.place
+            ? signalStacker.place(i, brk > 0 ? 'above' : 'below', 28, 12)
+            : null;
+          const by = placed ? placed.cy : (yOf(brk > 0 ? frames[i].bar[2] : frames[i].bar[3]) + (brk > 0 ? -10 : 10));
+          ctx.fillStyle = brk > 0 ? '#10b981' : (bandC || '#f43f5e');
+          ctx.fillText(brk > 0 ? 'BB▲' : 'BB▼', xx, by);
+        }
+        ctx.restore();
+      } else if (id === 'ttmSqueeze') {
+        const sqC = params.colorSqueeze || params.squeezeColor || '#ef4444';
+        const fireC = params.colorFire || params.fireColor || '#22c55e';
+        const dotY = plotBottom - 7;
+        const end = Math.min(lastIdx, (data.squeezeOn?.length || 0) - 1);
+        ctx.save();
+        for (let i = Math.max(0, firstIdx); i <= end; i++) {
+          const xx = xOf(i);
+          ctx.fillStyle = data.squeezeOn[i] ? sqC : 'rgba(148, 163, 184, 0.35)';
+          ctx.beginPath();
+          ctx.arc(xx, dotY, data.squeezeOn[i] ? 2.6 : 1.7, 0, Math.PI * 2);
+          ctx.fill();
+          if (data.fireSide[i] !== 0) {
+            const side = data.fireSide[i];
+            const placed = signalStacker?.place
+              ? signalStacker.place(i, side > 0 ? 'below' : 'above', 34, 13)
+              : null;
+            const by = placed ? placed.cy : (yOf(side > 0 ? frames[i].bar[3] : frames[i].bar[2]) + (side > 0 ? 12 : -12));
+            ctx.fillStyle = side > 0 ? fireC : '#f43f5e';
+            ctx.font = `700 9px ${this.theme.fontMono}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(side > 0 ? 'SQZ▲' : 'SQZ▼', xx, by);
+          }
+        }
+        ctx.restore();
+      } else if (id === 'supertrend') {
+        const bullC = params.colorBull || params.bullColor || '#10b981';
+        const bearC = params.colorBear || params.bearColor || '#f43f5e';
+        const end = Math.min(lastIdx, (data.flip?.length || 0) - 1);
+        ctx.save();
+        ctx.font = `700 9px ${this.theme.fontMono}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let i = Math.max(0, firstIdx); i <= end; i++) {
+          const fl = data.flip[i];
+          if (!fl) continue;
+          const xx = xOf(i);
+          const placed = signalStacker?.place
+            ? signalStacker.place(i, fl > 0 ? 'below' : 'above', 28, 13)
+            : null;
+          const by = placed ? placed.cy : (yOf(data.line[i] || frames[i].bar[4]) + (fl > 0 ? 10 : -10));
+          ctx.fillStyle = fl > 0 ? bullC : bearC;
+          ctx.fillText(fl > 0 ? 'ST▲' : 'ST▼', xx, by);
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  _drawOscillatorSubpanes(ctx, frames, indState, firstIdx, lastIdx, activeIdx, xOf, plotLeft, plotRight, priceAxisLeft, priceAxisW, oscTop, oscTotalH) {
+    const panes = indState.subpanes || [];
+    if (!panes.length || oscTotalH <= 0) return;
+    const W = priceAxisLeft + priceAxisW;
+    const nPanes = panes.length;
+    const eachH = Math.floor(oscTotalH / nPanes);
+    this._oscAxisRanges = [];
+
+    for (let pIdx = 0; pIdx < nPanes; pIdx++) {
+      const item = panes[pIdx];
+      const top = oscTop + pIdx * eachH;
+      const h = pIdx === nPanes - 1 ? (oscTop + oscTotalH - top) : eachH;
+      const bottom = top + h;
+      const { id, def, params, data } = item;
+      const tfTag = (params.timeframe && params.timeframe !== 'chart') ? ` [${params.timeframe}]` : '';
+
+      // Pane background & splitter border
+      ctx.save();
+      ctx.fillStyle = this.theme.cvdBg || '#0d1326';
+      ctx.fillRect(0, top, priceAxisLeft, h);
+      ctx.fillStyle = this.theme.bg || '#090e22';
+      ctx.fillRect(priceAxisLeft, top, priceAxisW, h);
+
+      const isTopSplit = pIdx === 0 && (this.hoverSplitter === 'osc' || this.dragMode === 'resizeOsc');
+      ctx.strokeStyle = isTopSplit ? (this.theme.accent || '#38bdf8') : (this.theme.axisBorder || 'rgba(255,255,255,0.08)');
+      ctx.lineWidth = isTopSplit ? 2 : 1;
+      ctx.beginPath(); ctx.moveTo(0, top + 0.5); ctx.lineTo(W, top + 0.5); ctx.stroke();
+
+      ctx.strokeStyle = this.theme.axisBorder || 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(priceAxisLeft + 0.5, top); ctx.lineTo(priceAxisLeft + 0.5, bottom); ctx.stroke();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(plotLeft, top + 1, plotRight - plotLeft, Math.max(1, h - 2));
+      ctx.clip();
+
+      let minVal = 0, maxVal = 100, decimals = 1;
+      let headerText = (def.shortName || def.name) + tfTag;
+      let headerCol = params.color || '#60a5fa';
+
+      if (id === 'rsi' && data) {
+        minVal = -4; maxVal = 104; decimals = 1;
+        const yR = v => top + ((maxVal - v) / (maxVal - minVal)) * h;
+        const ob = data.overbought || 70, os = data.oversold || 30;
+        headerCol = params.color || '#a78bfa';
+        const curRsi = data.rsi?.[activeIdx];
+        headerText = `RSI(${params.period || 14})${tfTag} ${Number.isFinite(curRsi) ? curRsi.toFixed(1) : '—'}`;
+
+        ctx.fillStyle = this._hexToRgba(headerCol, 0.06);
+        ctx.fillRect(plotLeft, yR(ob), plotRight - plotLeft, yR(os) - yR(ob));
+        for (const [lvl, col, dash] of [[ob, 'rgba(244,63,94,0.42)', [3, 3]], [50, 'rgba(148,163,184,0.22)', [2, 4]], [os, 'rgba(16,185,129,0.42)', [3, 3]]]) {
+          const yy = Math.round(yR(lvl)) + 0.5;
+          ctx.strokeStyle = col;
+          ctx.setLineDash(dash);
+          ctx.beginPath(); ctx.moveTo(plotLeft, yy); ctx.lineTo(plotRight, yy); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        this._drawSeriesArray(ctx, data.rsi, firstIdx, lastIdx, xOf, yR, headerCol, 1.5, []);
+
+        for (const dv of data.divergences || []) {
+          if (dv.confirmBar > activeIdx || dv.endBar < firstIdx) continue;
+          ctx.strokeStyle = dv.side > 0 ? '#10b981' : '#f43f5e';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(xOf(dv.startBar), yR(dv.y0));
+          ctx.lineTo(xOf(dv.endBar), yR(dv.y1));
+          ctx.stroke();
+        }
+      } else if (id === 'macd' && data) {
+        decimals = 2;
+        const macdC = params.colorMacd || params.macdColor || '#38bdf8';
+        const sigC = params.colorSignal || params.signalColor || '#f59e0b';
+        headerCol = macdC;
+        let lo = Infinity, hi = -Infinity;
+        for (let i = Math.max(0, firstIdx); i <= Math.min(lastIdx, (data.macd?.length || 0) - 1); i++) {
+          for (const v of [data.macd[i], data.signal[i], data.hist[i]]) {
+            if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+          }
+        }
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = -5; hi = 5; }
+        const absMax = Math.max(1, Math.abs(lo), Math.abs(hi)) * 1.18;
+        minVal = -absMax; maxVal = absMax;
+        const yM = v => top + ((maxVal - v) / (maxVal - minVal)) * h;
+        const yZero = yM(0);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+        ctx.beginPath(); ctx.moveTo(plotLeft, Math.round(yZero) + 0.5); ctx.lineTo(plotRight, Math.round(yZero) + 0.5); ctx.stroke();
+
+        const barW = Math.max(1.5, Math.min(12, this.barWidth * 0.55));
+        const end = Math.min(lastIdx, (data.hist?.length || 0) - 1);
+        for (let i = Math.max(0, firstIdx); i <= end; i++) {
+          const hv = data.hist[i];
+          if (!Number.isFinite(hv)) continue;
+          const prev = i > 0 ? data.hist[i - 1] : hv;
+          const growing = Math.abs(hv) >= Math.abs(Number.isFinite(prev) ? prev : 0);
+          ctx.fillStyle = hv >= 0
+            ? (growing ? 'rgba(16, 185, 129, 0.78)' : 'rgba(16, 185, 129, 0.36)')
+            : (growing ? 'rgba(244, 63, 94, 0.78)' : 'rgba(244, 63, 94, 0.36)');
+          const yy = yM(hv);
+          ctx.fillRect(xOf(i) - barW / 2, Math.min(yy, yZero), barW, Math.max(1, Math.abs(yy - yZero)));
+        }
+        this._drawSeriesArray(ctx, data.macd, firstIdx, lastIdx, xOf, yM, macdC, 1.4, []);
+        this._drawSeriesArray(ctx, data.signal, firstIdx, lastIdx, xOf, yM, sigC, 1.2, []);
+        const mv = data.macd?.[activeIdx], hv = data.hist?.[activeIdx];
+        headerText = `MACD(${params.fast || 12},${params.slow || 26},${params.signal || 9})${tfTag} ${Number.isFinite(mv) ? mv.toFixed(2) : '—'} · H:${Number.isFinite(hv) ? hv.toFixed(2) : '—'}`;
+      } else if (id === 'atrTape' && data) {
+        decimals = 2;
+        headerCol = params.colorAtr || params.atrColor || '#f59e0b';
+        const volC = params.colorVol || '#60a5fa';
+        let hiAtr = 0, hiRvol = 1;
+        for (let i = Math.max(0, firstIdx); i <= Math.min(lastIdx, (data.atr?.length || 0) - 1); i++) {
+          if (Number.isFinite(data.atr[i]) && data.atr[i] > hiAtr) hiAtr = data.atr[i];
+          if (Number.isFinite(data.relVol[i]) && data.relVol[i] > hiRvol) hiRvol = data.relVol[i];
+        }
+        minVal = 0; maxVal = Math.max(2, hiAtr * 1.18);
+        const yA = v => top + ((maxVal - v) / (maxVal - minVal)) * h;
+        const maxRV = Math.max(2.5, hiRvol * 1.15);
+        const barW = Math.max(1.5, Math.min(12, this.barWidth * 0.55));
+        const end = Math.min(lastIdx, (data.relVol?.length || 0) - 1);
+        for (let i = Math.max(0, firstIdx); i <= end; i++) {
+          const rv = data.relVol[i];
+          if (!Number.isFinite(rv)) continue;
+          const barH = Math.max(1, (rv / maxRV) * (h * 0.65));
+          ctx.fillStyle = data.volSpikeFlag[i] ? 'rgba(250, 204, 21, 0.72)' : this._hexToRgba(volC, 0.30);
+          ctx.fillRect(xOf(i) - barW / 2, bottom - barH, barW, barH);
+        }
+        this._drawSeriesArray(ctx, data.atr, firstIdx, lastIdx, xOf, yA, headerCol, 1.5, []);
+        const av = data.atr?.[activeIdx], rv = data.relVol?.[activeIdx];
+        headerText = `ATR(${params.atrPeriod || 14})${tfTag} ${Number.isFinite(av) ? av.toFixed(2) : '—'} · rVol ${Number.isFinite(rv) ? rv.toFixed(1) + 'x' : '—'}`;
+      }
+
+      // Top-left header label inside subpane
+      ctx.font = `600 10px ${this.theme.fontMono}`;
+      ctx.fillStyle = headerCol;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(headerText, plotLeft + 6, top + 4);
+      ctx.restore(); // End clip
+
+      // Right axis scale ticks (min/mid/max)
+      ctx.font = `500 9.5px ${this.theme.fontMono}`;
+      ctx.fillStyle = this.theme.axisText || '#7e93ab';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const span = Math.max(0.001, maxVal - minVal);
+      const yOfPane = v => top + ((maxVal - v) / span) * h;
+      const ticks = id === 'rsi' ? [70, 50, 30] : id === 'macd' ? [maxVal * 0.7, 0, minVal * 0.7] : [maxVal * 0.8, maxVal * 0.4];
+      for (const tv of ticks) {
+        const yy = yOfPane(tv);
+        if (yy < top + 9 || yy > bottom - 8) continue;
+        ctx.fillText(tv.toFixed(decimals === 2 ? 1 : 0), priceAxisLeft + 6, yy);
+      }
+
+      this._oscAxisRanges.push({
+        uid: item.uid,
+        label: headerText,
+        minVal,
+        maxVal,
+        top,
+        bottom,
+        decimals
+      });
+      ctx.restore();
+    }
   }
 
   _findBarAtTime(ms) {

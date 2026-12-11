@@ -1,5 +1,6 @@
 {
   "name": "OrderFlow Brain Studio",
-  "description": "Standalone NinjaTrader 8 OrderFlow Context Brain with interactive 40-Range volumetric footprint charts, Signal Lab, Combination Lab, trade ledger, and live simulator.",
-  "requestFramePermissions": []
+  "description": "Standalone NinjaTrader 8 OrderFlow Context Brain with interactive 40-Range volumetric footprint charts, Signal Lab, Combination Lab, trade ledger, live simulator, and MCP-powered AI Research Agent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

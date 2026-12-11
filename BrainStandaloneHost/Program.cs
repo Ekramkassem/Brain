@@ -757,6 +757,8 @@ namespace BrainStandaloneHost
                 zones = ExtractZones(sess.Brain),
                 hvn = ExtractHvn(sess.Brain),
                 profiles = ExtractProfiles(sess.Brain),
+                mtfProfiles = ExtractMtfProfiles(sess.Brain),
+                mtfVpocs = ExtractMtfVpocs(sess.Brain),
                 cvdCandles = ExtractCvdCandles(sess.Cvd, cvdFrom, rawBars.Count),
                 cvdDraws = ExtractCvdDraws(sess.Cvd),
                 bars = perBarRecords
@@ -790,7 +792,9 @@ namespace BrainStandaloneHost
                     newMarkers = Array.Empty<object>(),
                     zones = ExtractZones(sess.Brain),
                     hvn = ExtractHvn(sess.Brain),
-                    profiles = ExtractProfiles(sess.Brain)
+                    profiles = ExtractProfiles(sess.Brain),
+                    mtfProfiles = ExtractMtfProfiles(sess.Brain),
+                    mtfVpocs = ExtractMtfVpocs(sess.Brain)
                 };
             }
 
@@ -866,6 +870,8 @@ namespace BrainStandaloneHost
                 zones = ExtractZones(sess.Brain),
                 hvn = ExtractHvn(sess.Brain),
                 profiles = ExtractProfiles(sess.Brain),
+                mtfProfiles = ExtractMtfProfiles(sess.Brain),
+                mtfVpocs = ExtractMtfVpocs(sess.Brain),
                 cvdCandles = ExtractCvdCandles(sess.Cvd, startBar, sess.BarCount),
                 cvdDraws = ExtractCvdDraws(sess.Cvd)
             };
@@ -1246,6 +1252,8 @@ namespace BrainStandaloneHost
             var zonesOut = ExtractZones(brain);
             var hvnOut = ExtractHvn(brain);
             var profilesOut = ExtractProfiles(brain);
+            var mtfProfilesOut = ExtractMtfProfiles(brain);
+            var mtfVpocsOut = ExtractMtfVpocs(brain);
             int cvdFrom = firstRetainedIdx >= 0 ? firstRetainedIdx : rawBars.Count;
             var cvdCandlesOut = ExtractCvdCandles(cvd, cvdFrom, rawBars.Count);
             var cvdDrawsOut = ExtractCvdDraws(cvd);
@@ -1280,6 +1288,8 @@ namespace BrainStandaloneHost
                 zones = zonesOut,
                 hvn = hvnOut,
                 profiles = profilesOut,
+                mtfProfiles = mtfProfilesOut,
+                mtfVpocs = mtfVpocsOut,
                 cvdCandles = cvdCandlesOut,
                 cvdDraws = cvdDrawsOut,
                 proposals,
@@ -1483,7 +1493,13 @@ namespace BrainStandaloneHost
                 read = GetMemberValue(latestReview, "Read"),
                 events = GetMemberValue(latestReview, "Events"),
                 sessionPhase = GetMemberValue(latestReview, "SessionPhase"),
-                sessionPhaseStart = GetMemberValue(latestReview, "SessionPhaseStart")
+                sessionPhaseStart = GetMemberValue(latestReview, "SessionPhaseStart"),
+                mtfContext = latestReview == null ? null : new
+                {
+                    bullHits = (GetMemberValue(latestReview, "MtfBullHits") as string)?.Split(',', StringSplitOptions.RemoveEmptyEntries) ?? Array.Empty<string>(),
+                    bearHits = (GetMemberValue(latestReview, "MtfBearHits") as string)?.Split(',', StringSplitOptions.RemoveEmptyEntries) ?? Array.Empty<string>(),
+                    scoreDelta = GetMemberValue(latestReview, "MtfScoreDelta") is int d ? d : 0
+                }
             };
         }
 
@@ -1808,6 +1824,88 @@ namespace BrainStandaloneHost
                     rows = vol?.Select(kv => new object[] { kv.Key * 0.25, kv.Value, delta != null && delta.TryGetValue(kv.Key, out var d) ? d : 0L }).ToArray()
                 };
             }
+        }
+
+        private static List<object> ExtractMtfProfiles(OrderFlowContextBrain brain)
+        {
+            var list = new List<object>();
+            var closed = GetField<IEnumerable>(brain, "_mtfClosedProfiles");
+            if (closed != null)
+            {
+                foreach (var p in closed) list.Add(ReadClosed(p));
+            }
+            var activeDict = GetField<IDictionary>(brain, "_mtfActiveBuckets");
+            if (activeDict != null)
+            {
+                foreach (DictionaryEntry entry in activeDict)
+                {
+                    var a = entry.Value;
+                    var vol = GetMemberValue(a, "Vol") as Dictionary<long, long>;
+                    var delta = GetMemberValue(a, "Delta") as Dictionary<long, long>;
+                    if (vol == null || vol.Count == 0) continue;
+                    list.Add(new
+                    {
+                        tf = GetMemberValue(a, "Tf"),
+                        bucketId = GetMemberValue(a, "BucketId"),
+                        startBar = GetMemberValue(a, "StartBar"),
+                        endBar = GetMemberValue(a, "EndBar"),
+                        startMs = GetMemberValue(a, "StartMs"),
+                        endMs = GetMemberValue(a, "EndMs"),
+                        isDeveloping = true,
+                        poc = GetMemberValue(a, "Poc"),
+                        vah = GetMemberValue(a, "Vah"),
+                        val = GetMemberValue(a, "Val"),
+                        totalVolume = GetMemberValue(a, "TotalVolume"),
+                        netDelta = GetMemberValue(a, "NetDelta"),
+                        rows = vol.OrderBy(kv => kv.Key)
+                            .Select(kv => new object[] { kv.Key * 0.25, kv.Value, delta != null && delta.TryGetValue(kv.Key, out var d) ? d : 0L })
+                            .ToArray()
+                    });
+                }
+            }
+            return list;
+
+            static object ReadClosed(object p)
+            {
+                var vol = GetMemberValue(p, "Volume") as KeyValuePair<long, long>[];
+                var delta = GetMemberValue(p, "Delta") as Dictionary<long, long>;
+                return new
+                {
+                    tf = GetMemberValue(p, "Tf"),
+                    bucketId = GetMemberValue(p, "BucketId"),
+                    startBar = GetMemberValue(p, "StartBar"),
+                    endBar = GetMemberValue(p, "EndBar"),
+                    startMs = GetMemberValue(p, "StartMs"),
+                    endMs = GetMemberValue(p, "EndMs"),
+                    isDeveloping = false,
+                    poc = GetMemberValue(p, "Poc"),
+                    vah = GetMemberValue(p, "Vah"),
+                    val = GetMemberValue(p, "Val"),
+                    totalVolume = GetMemberValue(p, "TotalVolume"),
+                    netDelta = GetMemberValue(p, "NetDelta"),
+                    rows = vol?.Select(kv => new object[] { kv.Key * 0.25, kv.Value, delta != null && delta.TryGetValue(kv.Key, out var d) ? d : 0L }).ToArray()
+                };
+            }
+        }
+
+        private static List<object> ExtractMtfVpocs(OrderFlowContextBrain brain)
+        {
+            var list = new List<object>();
+            var vpocs = GetField<IEnumerable>(brain, "_mtfVirginPocs");
+            if (vpocs == null) return list;
+            foreach (var vp in vpocs)
+            {
+                list.Add(new
+                {
+                    tf = GetMemberValue(vp, "Tf"),
+                    bucketId = GetMemberValue(vp, "BucketId"),
+                    price = GetMemberValue(vp, "Price"),
+                    startBar = GetMemberValue(vp, "StartBar"),
+                    filledBar = GetMemberValue(vp, "FilledBar"),
+                    isVirgin = GetMemberValue(vp, "IsVirgin")
+                });
+            }
+            return list;
         }
     }
 }
