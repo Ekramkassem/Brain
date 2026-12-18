@@ -148,11 +148,7 @@ class GatewayMcpBridge {
 
   async listTools({ workload = 'quant_research' } = {}) {
     if (!this.enabled || !CODING_WORKLOADS.has(workload)) return [];
-    try { return (await this.ensureConnected()).slice(); }
-    catch (err) {
-      this.lastError = err?.message || String(err);
-      return [];
-    }
+    return (await this.ensureConnected()).slice();
   }
 
   async callTool(name, args = {}, { signal, timeoutMs = 120_000 } = {}) {
