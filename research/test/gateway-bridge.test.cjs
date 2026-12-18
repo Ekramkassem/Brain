@@ -58,7 +58,10 @@ test('Malformed optional Gateway configuration fails closed without breaking BRA
   }
   assert.match(bridge.getStatus().lastError, /JSON array/i);
   bridge.setEnabled(true);
-  assert.deepEqual(await bridge.listTools({ workload: 'interactive_coding' }), []);
+  await assert.rejects(
+    () => bridge.listTools({ workload: 'interactive_coding' }),
+    /JSON array/i
+  );
   assert.match(bridge.getStatus().lastError, /JSON array/i);
   await bridge.close();
 });
