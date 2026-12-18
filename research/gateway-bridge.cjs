@@ -55,7 +55,13 @@ class GatewayMcpBridge {
     transportFactory = opts => new StdioClientTransport(opts)
   } = {}) {
     this.command = String(command || '').trim();
-    this.args = args || parseArgs(process.env.BRAIN_GATEWAY_MCP_ARGS || '');
+    this.configError = null;
+    try {
+      this.args = args || parseArgs(process.env.BRAIN_GATEWAY_MCP_ARGS || '');
+    } catch (err) {
+      this.args = [];
+      this.configError = err?.message || String(err);
+    }
     this.cwd = String(cwd || '').trim() || path.resolve(__dirname, '..');
     this.clientFactory = clientFactory;
     this.transportFactory = transportFactory;
@@ -82,6 +88,9 @@ class GatewayMcpBridge {
   async ensureConnected() {
     if (!this.enabled) {
       throw Object.assign(new Error('Personal AI Gateway execution is disabled in BRAIN Router settings.'), { status: 403 });
+    }
+    if (this.configError) {
+      throw Object.assign(new Error(this.configError), { status: 503 });
     }
     if (!this.command) {
       throw Object.assign(new Error('Gateway MCP is not configured. Set BRAIN_GATEWAY_MCP_COMMAND and BRAIN_GATEWAY_MCP_ARGS on the Windows backend.'), { status: 503 });
@@ -181,7 +190,7 @@ class GatewayMcpBridge {
       toolCount: this.tools.length,
       allowedToolNames: Array.from(GATEWAY_TOOL_ALLOWLIST),
       connectedAt: this.connectedAt,
-      lastError: this.lastError
+      lastError: this.lastError || this.configError
     };
   }
 
