@@ -98,7 +98,11 @@ test('ResearchToolBridge adds Gateway tools only to coding workload and routes c
   assert.deepEqual((await bridge.listTools({ workload: 'quant_research' })).map(t => t.name), ['brain_get_status']);
   assert.deepEqual((await bridge.listTools({ workload: 'interactive_coding' })).map(t => t.name), ['brain_get_status', 'code_workspace_allocate']);
   await bridge.callTool('brain_get_status', {});
-  await bridge.callTool('code_workspace_allocate', {});
+  await assert.rejects(
+    () => bridge.callTool('code_workspace_allocate', {}, { workload: 'quant_research' }),
+    /restricted to interactive coding/i
+  );
+  await bridge.callTool('code_workspace_allocate', {}, { workload: 'interactive_coding' });
   assert.deepEqual(brainCalls, ['brain_get_status']);
   assert.deepEqual(gatewayCalls, ['code_workspace_allocate']);
   assert.equal(bridge.getStatus().gateway.connected, true);
