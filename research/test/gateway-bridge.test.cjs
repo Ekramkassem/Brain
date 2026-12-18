@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const {
   GatewayMcpBridge,
   ResearchToolBridge,
-  GATEWAY_TOOL_ALLOWLIST
+  GATEWAY_TOOL_ALLOWLIST,
+  buildGatewayEnv
 } = require('../gateway-bridge.cjs');
 
 function fakeClient() {
@@ -47,10 +48,11 @@ test('Gateway bridge is opt-in and never connects for quantitative workloads', a
 
 test('Gateway bridge exposes only isolated Code Collaboration tools to coding workloads', async () => {
   const client = fakeClient();
+  let transportOptions = null;
   const bridge = new GatewayMcpBridge({
     command: 'python',
     clientFactory: () => client,
-    transportFactory: () => ({ close: async () => {} })
+    transportFactory: options => { transportOptions = options; return { close: async () => {} }; }
   });
   bridge.setEnabled(true);
 
@@ -63,6 +65,11 @@ test('Gateway bridge exposes only isolated Code Collaboration tools to coding wo
   assert.equal(codingTools.some(t => t.name === 'code_job_prepare'), false);
   assert.equal(GATEWAY_TOOL_ALLOWLIST.has('code_job_prepare'), false);
   assert.equal(bridge.getStatus().connected, true);
+  assert.equal(transportOptions.env.PATH, process.env.PATH);
+  assert.equal(transportOptions.env.OPENAI_API_KEY, undefined);
+  assert.equal(transportOptions.env.GEMINI_API_KEY, undefined);
+  assert.equal(transportOptions.env.BRIDGE_KEY, undefined);
+  assert.equal(buildGatewayEnv({ PATH: 'safe', OPENAI_API_KEY: 'secret', BRAIN_RESEARCH_AUTH_TOKEN: 'token' }).PATH, 'safe');
 
   await bridge.callTool('code_workspace_allocate', { workspace_id: 'a'.repeat(32) });
   assert.equal(client.calls.length, 1);
