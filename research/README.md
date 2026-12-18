@@ -24,7 +24,7 @@ Google AI Studio Frontend (Chart + AI Research tab)
 - **Intelligent Model Router (`router.cjs`)**: 6 routing policies (`free_first`, `subscription_first`, `quality_first`, `speed_first`, `cost_optimized`, `manual`), 429/error cooldown backoff, automatic safe failover, daily cost/request caps, explicit metered-paid opt-in protection, live tool-calling benchmarks, and step-level resumable checkpoints.
 - **15 Built-in Provider Presets (`vault.cjs`)**: Ollama, LM Studio, llama.cpp, vLLM, Groq, Cerebras, OpenRouter, Gemini API, OpenAI API, Anthropic API, OpenAI Codex CLI, Google Antigravity ACP, OpenCode ACP, Claude Agent ACP, and Custom Local ACP.
 - **32K-Context Optimization**: Context budgeting, rolling conversation summarization, compact paginated MCP responses, experiment memory retrieval, hypothesis tracking, and project skills (`research/skills/*.md`).
-- **Chart Highlighting**: Clicking any highlighted bar or trade in AI Research switches to the Chart tab, loads the session date, zooms to the bar, and renders glowing `AI · <label>` beacons.
+- **Chart Highlighting**: Clicking any highlighted bar or trade in AI Research switches to the Chart tab, loads the session date, zooms to the bar, and renders glowing `AI · <label>` beacons.\n- **Optional Personal AI Gateway coding bridge**: An explicit Router toggle adds only isolated Code Collaboration workspace/artifact tools to `dev_assist` / `interactive_coding`; quantitative workloads never receive them. The bridge does not select a model, invoke a second model, or expose native code-job dispatch tools.
 
 ## Environment Variables
 
@@ -33,7 +33,7 @@ See `.env.example`:
 - `BRAIN_RESEARCH_VAULT_KEY`: Optional master passphrase for AES-256-GCM encryption of saved provider API keys (`.brain-research/providers.json`).
 - `BRAIN_AI_BASE_URL`, `BRAIN_AI_API_KEY`, `BRAIN_AI_MODEL`: Default local OpenAI-compatible provider (defaults to local Ollama `http://127.0.0.1:11434/v1`).
 - `GEMINI_API_KEY`, `GROQ_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`: Optional server-side provider keys.
-- `BRAIN_CODEX_BIN`, `BRAIN_ANTIGRAVITY_BIN`, `BRAIN_OPENCODE_BIN`, `BRAIN_CLAUDE_ACP_BIN`, `BRAIN_CUSTOM_ACP_BIN`: Optional explicit CLI executable paths.
+- `BRAIN_CODEX_BIN`, `BRAIN_ANTIGRAVITY_BIN`, `BRAIN_OPENCODE_BIN`, `BRAIN_CLAUDE_ACP_BIN`, `BRAIN_CUSTOM_ACP_BIN`: Optional explicit CLI executable paths.\n- `BRAIN_GATEWAY_MCP_COMMAND`, `BRAIN_GATEWAY_MCP_ARGS`, `BRAIN_GATEWAY_MCP_CWD`: Optional local Gateway V13 stdio command, JSON argument array, and working directory. Enable the separate Router checkbox only after this command is configured.
 
 ## Startup & Testing
 
@@ -51,7 +51,7 @@ npm run test:research
 npm run test:router
 ```
 
-## Security & Unsupported Capabilities
+## Personal AI Gateway coding bridge\n\nThe bridge is opt-in and disabled by default. Configure its local V13 MCP command on the Windows backend, then enable **Use Personal AI Gateway for Coding & Engine Assist** in Router settings. Only the seven `code_workspace_*` / `code_artifact_*` operations are passed through, and only for the interactive coding workload. These operations use the isolated Code Collaboration staging workspace; they do not write directly to the BRAIN production project. Native code-job dispatch, model selection, terminal, and unrestricted host-file tools are deliberately not exposed through this bridge. The selected BRAIN model and all existing provider routing policies remain unchanged.\n\n## Security & Unsupported Capabilities
 
 - **No browser-exposed API keys**: Secrets are AES-256-GCM encrypted in `.brain-research/providers.json` (git-ignored) and masked in all API responses.
 - **No silent metered-paid billing**: `metered_paid` providers never activate automatically on fallback without explicit opt-in.
