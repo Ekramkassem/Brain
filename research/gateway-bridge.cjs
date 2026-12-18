@@ -206,9 +206,13 @@ class ResearchToolBridge {
   }
 
   callTool(name, args = {}, opts = {}) {
-    return this.gatewayBridge.isAllowedTool(name)
-      ? this.gatewayBridge.callTool(name, args, opts)
-      : this.brainBridge.callTool(name, args, opts);
+    if (this.gatewayBridge.isAllowedTool(name)) {
+      if (!CODING_WORKLOADS.has(opts.workload)) {
+        throw Object.assign(new Error('Personal AI Gateway Code Collaboration tools are restricted to interactive coding workloads.'), { status: 403 });
+      }
+      return this.gatewayBridge.callTool(name, args, opts);
+    }
+    return this.brainBridge.callTool(name, args, opts);
   }
 
   getJobStatus(...args) { return this.brainBridge.getJobStatus(...args); }
