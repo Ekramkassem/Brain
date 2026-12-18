@@ -46,6 +46,23 @@ test('Gateway bridge is opt-in and never connects for quantitative workloads', a
   await bridge.close();
 });
 
+test('Malformed optional Gateway configuration fails closed without breaking BRAIN startup', async () => {
+  const previous = process.env.BRAIN_GATEWAY_MCP_ARGS;
+  process.env.BRAIN_GATEWAY_MCP_ARGS = 'not-json';
+  let bridge;
+  try {
+    bridge = new GatewayMcpBridge({ command: 'python' });
+  } finally {
+    if (previous === undefined) delete process.env.BRAIN_GATEWAY_MCP_ARGS;
+    else process.env.BRAIN_GATEWAY_MCP_ARGS = previous;
+  }
+  assert.match(bridge.getStatus().lastError, /JSON array/i);
+  bridge.setEnabled(true);
+  assert.deepEqual(await bridge.listTools({ workload: 'interactive_coding' }), []);
+  assert.match(bridge.getStatus().lastError, /JSON array/i);
+  await bridge.close();
+});
+
 test('Gateway bridge exposes only isolated Code Collaboration tools to coding workloads', async () => {
   const client = fakeClient();
   let transportOptions = null;
