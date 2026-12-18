@@ -107,6 +107,7 @@
     routingMode: 'free_first',
     routerConfig: null,
     routerStats: null,
+    gatewayStatus: null,
     activeProviderId: null,
     providers: [],
     presets: [],
@@ -850,8 +851,18 @@
       if ($('resRouterMode')) $('resRouterMode').value = state.routingMode;
       if ($('chkResAllowPaidFallback')) $('chkResAllowPaidFallback').checked = Boolean(cfg.allowPaidFallback);
       if ($('chkResAllowRestricted')) $('chkResAllowRestricted').checked = Boolean(cfg.allowRestrictedRuntime);
+      if ($('chkResGatewayEnabled')) $('chkResGatewayEnabled').checked = Boolean(cfg.gatewayEnabled);
       if ($('resRouterCostCap')) $('resRouterCostCap').value = cfg.globalDailyCostLimitUsd ?? 5;
       if ($('resRouterReqCap')) $('resRouterReqCap').value = cfg.globalDailyRequestLimit ?? 0;
+    }
+
+    const gw = state.gatewayStatus;
+    const gwEl = $('resGatewayStatus');
+    if (gwEl) {
+      if (!cfg?.gatewayEnabled) gwEl.textContent = 'Gateway execution: disabled';
+      else if (!gw?.configured) gwEl.textContent = 'Gateway execution: enabled, but BRAIN_GATEWAY_MCP_COMMAND is not configured';
+      else if (gw.connected) gwEl.textContent = `Gateway execution: connected · ${gw.toolCount} isolated tools`;
+      else gwEl.textContent = `Gateway execution: enabled · waiting for connection${gw.lastError ? ' · ' + gw.lastError : ''}`;
     }
 
     const stats = state.routerStats;
@@ -1402,12 +1413,14 @@
 
   // ==================== DATA LOADING ====================
   async function refreshRouterState() {
-    const [cfgRes, stRes] = await Promise.all([
+    const [cfgRes, stRes, gwRes] = await Promise.all([
       researchApi('/api/research/router/config'),
-      researchApi('/api/research/router/stats')
+      researchApi('/api/research/router/stats'),
+      researchApi('/api/research/gateway/status').catch(() => ({ gateway: null }))
     ]);
     state.routerConfig = cfgRes.config;
     state.routerStats = stRes.stats;
+    state.gatewayStatus = gwRes.gateway || null;
     renderRouterUI();
   }
 
@@ -2088,6 +2101,7 @@
           mode: $('resRouterMode')?.value || 'free_first',
           allowPaidFallback: Boolean($('chkResAllowPaidFallback')?.checked),
           allowRestrictedRuntime: Boolean($('chkResAllowRestricted')?.checked),
+          gatewayEnabled: Boolean($('chkResGatewayEnabled')?.checked),
           globalDailyCostLimitUsd: Math.max(0, Number($('resRouterCostCap')?.value || 0)),
           globalDailyRequestLimit: Math.max(0, Number($('resRouterReqCap')?.value || 0))
         };
@@ -2096,8 +2110,11 @@
           body: JSON.stringify(payload)
         });
         state.routerConfig = res.config;
+        state.gatewayStatus = res.gateway || state.gatewayStatus;
         renderRouterUI();
-        toast('Router policy saved', 'ok');
+        toast(res.config.gatewayEnabled && !state.gatewayStatus?.configured
+          ? 'Router saved; configure the local Gateway MCP command on the Windows backend to connect it.'
+          : 'Router policy saved', 'ok');
       } catch (err) { toast(err.message, 'err'); }
     });
 
