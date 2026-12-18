@@ -57,3 +57,6 @@ npm run test:router
 - **No silent metered-paid billing**: `metered_paid` providers never activate automatically on fallback without explicit opt-in.
 - **No arbitrary code or shell execution in research runs**: Only strictly validated calls to the 17 discovered `brain-mcp` tools are permitted.
 - **Unsupported by design**: Live automated order execution, paid Databento downloads, cookie extraction, and unofficial API proxies are intentionally excluded.
+
+
+The Windows CI job installs the declared dependencies without generating a lockfile because this repository currently does not track an npm lockfile.
