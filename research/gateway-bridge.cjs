@@ -35,6 +35,11 @@ function parseToolResult(result) {
   return { ok: !result?.isError };
 }
 
+function buildGatewayEnv(source = process.env) {
+  const secretKey = /(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|BRIDGE_KEY|VAULT_KEY)/i;
+  return Object.fromEntries(Object.entries(source).filter(([key]) => !secretKey.test(key)));
+}
+
 /**
  * Optional local Personal AI Gateway MCP bridge.
  * Only isolated Code Collaboration workspace/artifact tools are exposed.
@@ -94,7 +99,7 @@ class GatewayMcpBridge {
       command: this.command,
       args: this.args,
       cwd: this.cwd,
-      env: { ...process.env },
+      env: buildGatewayEnv(),
       stderr: 'pipe'
     });
     transport.onclose = () => {
@@ -234,6 +239,7 @@ class ResearchToolBridge {
 module.exports = {
   CODING_WORKLOADS,
   GATEWAY_TOOL_ALLOWLIST,
+  buildGatewayEnv,
   GatewayMcpBridge,
   ResearchToolBridge
 };
