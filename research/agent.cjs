@@ -653,7 +653,7 @@ class ResearchAgentRuntime {
       }
 
       // Discover all 17 MCP tools via local STDIO bridge
-      const mcpTools = await this.mcpBridge.listTools();
+      const mcpTools = await this.mcpBridge.listTools({ workload: effectiveWorkload });
       const allowedToolNames = new Set(mcpTools.map(t => t.name));
 
       // Dynamically select task-appropriate approved skills + dependencies within token budget
@@ -898,7 +898,8 @@ class ResearchAgentRuntime {
           try {
             toolOutcome = await this.mcpBridge.callTool(tc.name, tc.arguments || {}, {
               signal: abortController.signal,
-              timeoutMs: 120_000
+              timeoutMs: 120_000,
+              workload: effectiveWorkload
             });
 
             // Automatic async job monitoring for queued/running MCP jobs
