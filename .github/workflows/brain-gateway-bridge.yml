@@ -1,0 +1,37 @@
+name: BRAIN Gateway Coding Bridge
+
+on:
+  push:
+    branches:
+      - feature/instant-deep-coding-option-gateway
+    paths:
+      - 'research/**'
+      - 'app/research.js'
+      - 'app/index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/brain-gateway-bridge.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'research/**'
+      - 'app/research.js'
+      - 'app/index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/brain-gateway-bridge.yml'
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-package-lock
+      - run: npm run build
+      - run: npm run test:router
+      - run: npm run test:research

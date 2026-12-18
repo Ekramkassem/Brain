@@ -78,6 +78,7 @@ class ModelRouter {
         mode: 'free_first',
         allowPaidFallback: false,
         allowRestrictedRuntime: false,
+        gatewayEnabled: false,
         globalDailyCostLimitUsd: 5.0,
         globalDailyRequestLimit: 0,
         cooldownBaseMs: 30_000,
@@ -92,7 +93,8 @@ class ModelRouter {
         ...(raw.config || {}),
         mode: ROUTING_MODES[raw?.config?.mode] ? raw.config.mode : def.config.mode,
         allowPaidFallback: Boolean(raw?.config?.allowPaidFallback),
-        allowRestrictedRuntime: Boolean(raw?.config?.allowRestrictedRuntime)
+        allowRestrictedRuntime: Boolean(raw?.config?.allowRestrictedRuntime),
+        gatewayEnabled: Boolean(raw?.config?.gatewayEnabled)
       },
       stats: raw.stats && typeof raw.stats === 'object' ? raw.stats : {}
     };
@@ -149,6 +151,7 @@ class ModelRouter {
     if (input.mode && ROUTING_MODES[input.mode]) c.mode = input.mode;
     if (input.allowPaidFallback !== undefined) c.allowPaidFallback = Boolean(input.allowPaidFallback);
     if (input.allowRestrictedRuntime !== undefined) c.allowRestrictedRuntime = Boolean(input.allowRestrictedRuntime);
+    if (input.gatewayEnabled !== undefined) c.gatewayEnabled = Boolean(input.gatewayEnabled);
     if (input.globalDailyCostLimitUsd !== undefined) {
       c.globalDailyCostLimitUsd = Math.max(0, Number(input.globalDailyCostLimitUsd) || 0);
     }

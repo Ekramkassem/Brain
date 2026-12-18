@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { ProviderVault } = require('./vault.cjs');
 const { ResearchMemoryStore } = require('./memory.cjs');
 const { BrainMcpBridge } = require('./mcp-bridge.cjs');
+const { GatewayMcpBridge, ResearchToolBridge } = require('./gateway-bridge.cjs');
 const { discoverModels, testConnection } = require('./providers.cjs');
 const {
   listSkills,
@@ -36,12 +37,16 @@ function getResearchServices(serverPort = 3000) {
   if (!singleton) {
     const vault = new ProviderVault();
     const memoryStore = new ResearchMemoryStore();
-    const mcpBridge = new BrainMcpBridge({ brainBaseUrl });
+    const brainMcpBridge = new BrainMcpBridge({ brainBaseUrl });
+    const gatewayBridge = new GatewayMcpBridge();
     const router = new ModelRouter({ vault });
+    gatewayBridge.setEnabled(router.getConfig().gatewayEnabled);
+    const mcpBridge = new ResearchToolBridge({ brainBridge: brainMcpBridge, gatewayBridge });
     const agent = new ResearchAgentRuntime({ vault, memoryStore, mcpBridge, router });
-    singleton = { vault, memoryStore, mcpBridge, router, agent };
+    singleton = { vault, memoryStore, brainMcpBridge, gatewayBridge, mcpBridge, router, agent };
   } else {
-    singleton.mcpBridge.setBrainBaseUrl(brainBaseUrl);
+    singleton.brainMcpBridge.setBrainBaseUrl(brainBaseUrl);
+    singleton.gatewayBridge.setEnabled(singleton.router.getConfig().gatewayEnabled);
   }
   return singleton;
 }
@@ -138,7 +143,7 @@ async function handleResearchRoute(req, res, url, { serverPort = 3000 } = {}) {
     return true;
   }
 
-  const { vault, memoryStore, mcpBridge, router, agent } = getResearchServices(serverPort);
+  const { vault, memoryStore, mcpBridge, gatewayBridge, router, agent } = getResearchServices(serverPort);
   const subPath = url.pathname.slice('/api/research'.length) || '/';
   const method = req.method || 'GET';
 
@@ -542,7 +547,13 @@ async function handleResearchRoute(req, res, url, { serverPort = 3000 } = {}) {
     if (subPath === '/router/config' && method === 'POST') {
       const body = await readJsonBody(req);
       const config = router.updateConfig(body);
-      writeJson(res, 200, { ok: true, config }, { authEnabled: auth.authEnabled });
+      gatewayBridge.setEnabled(config.gatewayEnabled);
+      writeJson(res, 200, { ok: true, config, gateway: gatewayBridge.getStatus() }, { authEnabled: auth.authEnabled });
+      return true;
+    }
+
+    if (subPath === '/gateway/status' && method === 'GET') {
+      writeJson(res, 200, { ok: true, gateway: gatewayBridge.getStatus() }, { authEnabled: auth.authEnabled });
       return true;
     }
 
